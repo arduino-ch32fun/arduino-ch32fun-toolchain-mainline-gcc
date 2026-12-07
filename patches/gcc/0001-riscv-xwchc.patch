@@ -1,0 +1,207 @@
+Subject: [PATCH] RISC-V: recognize WCH Xwchc in GCC 16.2
+
+Downstream extension recognition for the companion binutils 2.45 patch.
+Register Xwchc 1.0 with an implied Zca dependency, reject RV64 and D/Zcb
+combinations, and generate option flags and extension documentation.
+
+The existing RISC-V preprocessor and architecture-attribute machinery
+exports the extension. The existing bare-metal multilib selector supports
+Xwchc libraries when configured through --with-multilib-generator.
+Instruction compression remains the assembler's responsibility. This
+patch adds no WCH interrupt ABI or GCC instruction-selection patterns.
+
+Version 1.0 deliberately matches this repository's binutils backport;
+it is not a claim of compatibility with every LLVM Xwchc version.
+
+diff --git a/gcc/common/config/riscv/riscv-common.cc b/gcc/common/config/riscv/riscv-common.cc
+index 5d3d37c7a..38172266b 100644
+--- a/gcc/common/config/riscv/riscv-common.cc
++++ b/gcc/common/config/riscv/riscv-common.cc
+@@ -1148,6 +1148,16 @@ riscv_subset_list::check_conflict_ext ()
+   if (!m_loc)
+     return;
+ 
++  if (lookup ("xwchc"))
++    {
++      if (m_xlen != 32)
++	error_at (*m_loc, "%<-march=%s%>: xwchc requires rv32", m_arch);
++      if (lookup ("d"))
++	error_at (*m_loc, "%<-march=%s%>: xwchc conflicts with d", m_arch);
++      if (lookup ("zcb"))
++	error_at (*m_loc, "%<-march=%s%>: xwchc conflicts with zcb", m_arch);
++    }
++
+   if (lookup ("zcf") && m_xlen == 64)
+     error_at (*m_loc, "%<-march=%s%>: zcf extension supports in rv32 only",
+ 	      m_arch);
+diff --git a/gcc/config/riscv/riscv-ext-wch.def b/gcc/config/riscv/riscv-ext-wch.def
+new file mode 100644
+index 000000000..2fb8663a5
+--- /dev/null
++++ b/gcc/config/riscv/riscv-ext-wch.def
+@@ -0,0 +1,20 @@
++/* WCH extension definitions for RISC-V.
++   This file is distributed under the same GPLv3-or-later terms as GCC.
++   See COPYING3 in the top-level source directory.
++
++   Regenerate riscv-ext.opt and doc/riscv-ext.texi with make riscv-regen.  */
++
++DEFINE_RISCV_EXT(
++  /* NAME */ xwchc,
++  /* UPPERCASE_NAME */ XWCHC,
++  /* FULL_NAME */ "WCH QingKe additional compressed instructions",
++  /* DESC */ "RV32 only. Incompatible with D and Zcb. Instruction compression "
++             "is performed by the assembler. Version 1.0 matches the "
++             "downstream binutils Xwchc backport.",
++  /* URL */ ,
++  /* DEP_EXTS */ ({"zca"}),
++  /* SUPPORTED_VERSIONS */ ({{1, 0}}),
++  /* FLAG_GROUP */ xwch,
++  /* BITMASK_GROUP_ID */ BITMASK_NOT_YET_ALLOCATED,
++  /* BITMASK_BIT_POSITION */ BITMASK_NOT_YET_ALLOCATED,
++  /* EXTRA_EXTENSION_FLAGS */ 0)
+diff --git a/gcc/config/riscv/riscv-ext.def b/gcc/config/riscv/riscv-ext.def
+index 1621e81b0..636be3ff3 100644
+--- a/gcc/config/riscv/riscv-ext.def
++++ b/gcc/config/riscv/riscv-ext.def
+@@ -2089,3 +2089,5 @@ DEFINE_RISCV_EXT(
+ #include "riscv-ext-mips.def"
+ #include "riscv-ext-andes.def"
+ #include "riscv-ext-spacemit.def"
++
++#include "riscv-ext-wch.def"
+diff --git a/gcc/config/riscv/riscv-ext.opt b/gcc/config/riscv/riscv-ext.opt
+index 18402ea97..ad71184a8 100644
+--- a/gcc/config/riscv/riscv-ext.opt
++++ b/gcc/config/riscv/riscv-ext.opt
+@@ -64,6 +64,9 @@ int riscv_xthead_subext
+ TargetVariable
+ int riscv_xventana_subext
+ 
++TargetVariable
++int riscv_xwch_subext
++
+ TargetVariable
+ int riscv_za_subext
+ 
+@@ -472,3 +475,5 @@ Mask(XANDESVDOT) Var(riscv_xandes_subext)
+ 
+ Mask(XSMTVDOT) Var(riscv_xsmt_subext)
+ 
++Mask(XWCHC) Var(riscv_xwch_subext)
++
+diff --git a/gcc/config/riscv/t-riscv b/gcc/config/riscv/t-riscv
+index 2761e5e20..633c9f604 100644
+--- a/gcc/config/riscv/t-riscv
++++ b/gcc/config/riscv/t-riscv
+@@ -223,7 +223,8 @@ RISCV_EXT_DEFS = \
+   $(srcdir)/config/riscv/riscv-ext-ventana.def \
+   $(srcdir)/config/riscv/riscv-ext-mips.def \
+   $(srcdir)/config/riscv/riscv-ext-andes.def \
+-  $(srcdir)/config/riscv/riscv-ext-spacemit.def
++  $(srcdir)/config/riscv/riscv-ext-spacemit.def \
++  $(srcdir)/config/riscv/riscv-ext-wch.def
+ 
+ $(srcdir)/config/riscv/riscv-ext.opt: $(RISCV_EXT_DEFS)
+ 
+diff --git a/gcc/doc/riscv-ext.texi b/gcc/doc/riscv-ext.texi
+index 36b4dff31..dd78ac136 100644
+--- a/gcc/doc/riscv-ext.texi
++++ b/gcc/doc/riscv-ext.texi
+@@ -750,4 +750,8 @@
+ @tab 1.0
+ @tab SpacemiT vector dot product extension
+ 
++@item @samp{xwchc}
++@tab 1.0
++@tab WCH QingKe additional compressed instructions, RV32 only. Incompatible with D and Zcb. Instruction compression is performed by the assembler. Version 1.0 matches the downstream binutils Xwchc backport.
++
+ @end multitable
+diff --git a/gcc/testsuite/gcc.target/riscv/xwchc-conflict-d.c b/gcc/testsuite/gcc.target/riscv/xwchc-conflict-d.c
+new file mode 100644
+index 000000000..1a39048cb
+--- /dev/null
++++ b/gcc/testsuite/gcc.target/riscv/xwchc-conflict-d.c
+@@ -0,0 +1,4 @@
++/* { dg-do compile } */
++/* { dg-options "-march=rv32imafdc_xwchc -mabi=ilp32d" } */
++int value;
++/* { dg-error "xwchc conflicts with d" "" { target *-*-* } 0 } */
+diff --git a/gcc/testsuite/gcc.target/riscv/xwchc-conflict-rv64.c b/gcc/testsuite/gcc.target/riscv/xwchc-conflict-rv64.c
+new file mode 100644
+index 000000000..b8122a566
+--- /dev/null
++++ b/gcc/testsuite/gcc.target/riscv/xwchc-conflict-rv64.c
+@@ -0,0 +1,4 @@
++/* { dg-do compile } */
++/* { dg-options "-march=rv64ic_xwchc -mabi=lp64" } */
++int value;
++/* { dg-error "xwchc requires rv32" "" { target *-*-* } 0 } */
+diff --git a/gcc/testsuite/gcc.target/riscv/xwchc-conflict-zcb.c b/gcc/testsuite/gcc.target/riscv/xwchc-conflict-zcb.c
+new file mode 100644
+index 000000000..620e735a5
+--- /dev/null
++++ b/gcc/testsuite/gcc.target/riscv/xwchc-conflict-zcb.c
+@@ -0,0 +1,4 @@
++/* { dg-do compile } */
++/* { dg-options "-march=rv32ic_zcb_xwchc -mabi=ilp32" } */
++int value;
++/* { dg-error "xwchc conflicts with zcb" "" { target *-*-* } 0 } */
+diff --git a/gcc/testsuite/gcc.target/riscv/xwchc-disabled.c b/gcc/testsuite/gcc.target/riscv/xwchc-disabled.c
+new file mode 100644
+index 000000000..a5695f7f4
+--- /dev/null
++++ b/gcc/testsuite/gcc.target/riscv/xwchc-disabled.c
+@@ -0,0 +1,6 @@
++/* { dg-do compile } */
++/* { dg-options "-march=rv32ic -mabi=ilp32" } */
++#ifdef __riscv_xwchc
++#error Xwchc must not be enabled by default
++#endif
++int value;
+diff --git a/gcc/testsuite/gcc.target/riscv/xwchc-rv32e.c b/gcc/testsuite/gcc.target/riscv/xwchc-rv32e.c
+new file mode 100644
+index 000000000..ca0ff0175
+--- /dev/null
++++ b/gcc/testsuite/gcc.target/riscv/xwchc-rv32e.c
+@@ -0,0 +1,17 @@
++/* { dg-do compile } */
++/* { dg-options "-march=rv32ec_xwchc -mabi=ilp32e -Os" } */
++
++#if !defined (__riscv_xwchc) || __riscv_xwchc != 1000000
++#error Incorrect Xwchc version macro
++#endif
++#ifndef __riscv_zca
++#error Xwchc must imply Zca
++#endif
++
++unsigned int
++load_byte (const unsigned char *p)
++{
++  return p[3];
++}
++
++/* { dg-final { scan-assembler "xwchc1p0" } } */
+diff --git a/gcc/testsuite/gcc.target/riscv/xwchc-rv32i.c b/gcc/testsuite/gcc.target/riscv/xwchc-rv32i.c
+new file mode 100644
+index 000000000..be3bb7d45
+--- /dev/null
++++ b/gcc/testsuite/gcc.target/riscv/xwchc-rv32i.c
+@@ -0,0 +1,17 @@
++/* { dg-do compile } */
++/* { dg-options "-march=rv32ic_xwchc -mabi=ilp32 -Os" } */
++
++#if !defined (__riscv_xwchc) || __riscv_xwchc != 1000000
++#error Incorrect Xwchc version macro
++#endif
++#ifndef __riscv_zca
++#error Xwchc must imply Zca
++#endif
++
++unsigned int
++load_byte (const unsigned char *p)
++{
++  return p[3];
++}
++
++/* { dg-final { scan-assembler "xwchc1p0" } } */

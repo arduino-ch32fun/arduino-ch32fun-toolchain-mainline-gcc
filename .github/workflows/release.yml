@@ -1,0 +1,192 @@
+# Standard hosted VMs; builds use their installed tools directly.
+name: Toolchain release
+'on':
+  push:
+    tags:
+    - v*
+  workflow_dispatch: null
+permissions:
+  contents: read
+env:
+  # actions/checkout initializes a repository before fetching this SHA-1 export.
+  GIT_DEFAULT_HASH: sha1
+defaults:
+  run:
+    shell: bash
+jobs:
+  prepare-sources:
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - run: python3 ci/source-cache.py prepare
+    - uses: actions/upload-artifact@v4
+      with:
+        name: pinned-sources
+        path: build/source-artifacts/*
+        if-no-files-found: error
+        retention-days: 7
+        compression-level: 0
+  target-libraries:
+    name: Build RISC-V libraries once and Linux x64 package
+    needs: prepare-sources
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      CI_REF_TYPE: ${{ github.ref_type }}
+      CI_REF_NAME: ${{ github.ref_name }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - name: Check runner tools and install missing dependencies
+      run: bash ci/github/install-dependencies.sh
+    - uses: actions/download-artifact@v4
+      with:
+        name: pinned-sources
+        path: build/source-artifacts
+    - run: python3 ci/source-cache.py restore
+    - run: python3 -c 'import sys; assert sys.version_info >= (3,12)'
+    - run: bash ci/github/build-shared.sh
+    - uses: actions/upload-artifact@v4
+      with:
+        name: shared-toolchain
+        path: build/shared-toolchain.tar.gz*
+        if-no-files-found: error
+        retention-days: 7
+        compression-level: 0
+    - uses: actions/upload-artifact@v4
+      with:
+        name: toolchain-linux_x86_64
+        path: build/releases/*
+        if-no-files-found: error
+        retention-days: 7
+        compression-level: 0
+  build-hosts:
+    name: Cross-build ${{ matrix.system }} on Linux
+    needs: target-libraries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        system:
+        - windows_amd64
+        - linux_aarch64
+        - darwin_x86_64
+        - darwin_arm64
+    env:
+      CI_REF_TYPE: ${{ github.ref_type }}
+      CI_REF_NAME: ${{ github.ref_name }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - name: Check runner tools and install missing dependencies
+      run: bash ci/github/install-dependencies.sh "${{ matrix.system }}"
+    - uses: actions/download-artifact@v4
+      with:
+        name: pinned-sources
+        path: build/source-artifacts
+    - run: python3 ci/source-cache.py restore
+    - uses: actions/download-artifact@v4
+      with:
+        name: shared-toolchain
+        path: build
+    - name: Verify and restore shared compiler and target libraries
+      run: |-
+        sha256sum -c build/shared-toolchain.tar.gz.sha256
+        mkdir -p build/shared
+        tar -xzf build/shared-toolchain.tar.gz -C build/shared
+    - name: Build host tools only
+      env:
+        PACKAGE_SYSTEM: ${{ matrix.system }}
+      run: |-
+        version=16.2.0
+        if [[ "$CI_REF_TYPE" == tag ]]; then version="${CI_REF_NAME#v}"; fi
+        python3 ci/cross-release.py --system "$PACKAGE_SYSTEM" --version "$version"
+      shell: bash
+    - uses: actions/upload-artifact@v4
+      with:
+        name: toolchain-${{ matrix.system }}
+        path: build/releases/*
+        if-no-files-found: error
+        retention-days: 7
+        compression-level: 0
+  test-native:
+    name: Native test ${{ matrix.system }}
+    needs: build-hosts
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - system: windows_amd64
+          runner: windows-2022
+        - system: linux_aarch64
+          runner: ubuntu-24.04-arm
+        - system: darwin_x86_64
+          runner: macos-15-intel
+        - system: darwin_arm64
+          runner: macos-15
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - uses: actions/download-artifact@v4
+      with:
+        name: toolchain-${{ matrix.system }}
+        path: build/releases
+    - name: Test relocated package with no build tool dependencies
+      env:
+        PACKAGE_SYSTEM: ${{ matrix.system }}
+      shell: bash
+      run: |-
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          python ci/github/test-release.py
+        else
+          python3 ci/github/test-release.py
+        fi
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs:
+    - target-libraries
+    - build-hosts
+    - test-native
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - uses: actions/download-artifact@v4
+      with:
+        name: toolchain-linux_x86_64
+        path: build/releases/linux_x86_64
+    - uses: actions/download-artifact@v4
+      with:
+        name: toolchain-windows_amd64
+        path: build/releases/windows_amd64
+    - uses: actions/download-artifact@v4
+      with:
+        name: toolchain-linux_aarch64
+        path: build/releases/linux_aarch64
+    - uses: actions/download-artifact@v4
+      with:
+        name: toolchain-darwin_x86_64
+        path: build/releases/darwin_x86_64
+    - uses: actions/download-artifact@v4
+      with:
+        name: toolchain-darwin_arm64
+        path: build/releases/darwin_arm64
+    - name: Publish complete release
+      env:
+        RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        RELEASE_SERVER: ${{ github.api_url }}
+        RELEASE_REPOSITORY: ${{ github.repository }}
+        RELEASE_TAG: ${{ github.ref_name }}
+      run: python3 ci/publish-release.py --provider github --server "$RELEASE_SERVER" --repository "$RELEASE_REPOSITORY"
+        --tag "$RELEASE_TAG" --systems linux_x86_64 windows_amd64 linux_aarch64 darwin_x86_64 darwin_arm64

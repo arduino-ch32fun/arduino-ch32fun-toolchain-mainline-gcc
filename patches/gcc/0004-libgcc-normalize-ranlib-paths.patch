@@ -1,0 +1,58 @@
+Subject: [PATCH] libgcc: normalize installed archive paths before ranlib
+
+Native Windows ranlib can reject a long relative path before removing its
+parent-directory components. Pass an absolute, normalized archive pathname
+so vector multilib installation does not exceed MAX_PATH unnecessarily.
+
+--- a/libgcc/Makefile.in
++++ b/libgcc/Makefile.in
+@@ -1115,7 +1115,7 @@
+ 	  $(INSTALL_DATA) $$file $(gcc_objdir)$(MULTISUBDIR)/;	\
+ 	  case $$file in 					\
+ 	    *.a)						\
+-	      $(RANLIB) $(gcc_objdir)$(MULTISUBDIR)/$$file ;;	\
++	      $(RANLIB) $(abspath $(gcc_objdir)$(MULTISUBDIR)/$$file) ;;	\
+ 	  esac;							\
+ 	done
+ 
+@@ -1170,7 +1170,7 @@
+ 	# is where the old mklibgcc.in put it.
+ 	$(INSTALL_DATA) libunwind.a $(DESTDIR)$(inst_slibdir)/
+ 	chmod 644 $(DESTDIR)$(inst_slibdir)/libunwind.a
+-	$(RANLIB) $(DESTDIR)$(inst_slibdir)/libunwind.a
++	$(RANLIB) $(abspath $(DESTDIR)$(inst_slibdir)/libunwind.a)
+ 
+ 	$(subst @multilib_dir@,$(MULTIDIR),$(subst \
+ 		@shlib_base_name@,libunwind,$(subst \
+@@ -1181,7 +1181,7 @@
+ 
+ 	$(INSTALL_DATA) libgcc_eh.a $(DESTDIR)$(inst_libdir)/
+ 	chmod 644 $(DESTDIR)$(inst_libdir)/libgcc_eh.a
+-	$(RANLIB) $(DESTDIR)$(inst_libdir)/libgcc_eh.a
++	$(RANLIB) $(abspath $(DESTDIR)$(inst_libdir)/libgcc_eh.a)
+ 
+ 	$(subst @multilib_dir@,$(MULTIDIR),$(subst \
+ 		@shlib_base_name@,libgcc_s,$(subst \
+@@ -1192,11 +1192,11 @@
+ 
+ 	$(INSTALL_DATA) libgcc.a $(DESTDIR)$(inst_libdir)/
+ 	chmod 644 $(DESTDIR)$(inst_libdir)/libgcc.a
+-	$(RANLIB) $(DESTDIR)$(inst_libdir)/libgcc.a
++	$(RANLIB) $(abspath $(DESTDIR)$(inst_libdir)/libgcc.a)
+ ifeq ($(enable_gcov),yes)
+ 	$(INSTALL_DATA) libgcov.a $(DESTDIR)$(inst_libdir)/
+ 	chmod 644 $(DESTDIR)$(inst_libdir)/libgcov.a
+-	$(RANLIB) $(DESTDIR)$(inst_libdir)/libgcov.a
++	$(RANLIB) $(abspath $(DESTDIR)$(inst_libdir)/libgcov.a)
+ endif
+ 
+ 	parts="$(INSTALL_PARTS)";				\
+@@ -1205,7 +1205,7 @@
+ 	  $(INSTALL_DATA) $$file $(DESTDIR)$(inst_libdir)/;	\
+ 	  case $$file in 					\
+ 	    *.a)						\
+-	      $(RANLIB) $(gcc_objdir)$(MULTISUBDIR)/$$file ;;	\
++	      $(RANLIB) $(abspath $(gcc_objdir)$(MULTISUBDIR)/$$file) ;;	\
+ 	  esac;							\
+ 	done
+ 

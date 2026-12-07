@@ -1,0 +1,31 @@
+Subject: [PATCH] libstdc++: normalize source directory before configuring
+
+Avoid native Windows source-file lookup failures in deeply nested multilibs.
+Keep configure.ac and its generated configure script in sync.
+
+--- a/libstdc++-v3/configure.ac
++++ b/libstdc++-v3/configure.ac
+@@ -9,6 +9,10 @@
+ # keeping the changes in LD private, export them just because LD is
+ # exported.  Only used at the end of this file.
+ ### am handles this now?  ORIGINAL_LD_FOR_MULTILIBS=$LD
++
++# Resolve parent components before native Windows tools see multilib paths.
++# A relative source name can otherwise exceed MAX_PATH before normalization.
++srcdir=`cd "$srcdir" && pwd`
+ 
+ # Find the rest of the source tree framework.
+ AM_ENABLE_MULTILIB(, ..)
+--- a/libstdc++-v3/configure
++++ b/libstdc++-v3/configure
+@@ -3099,6 +3099,10 @@
+ # exported.  Only used at the end of this file.
+ ### am handles this now?  ORIGINAL_LD_FOR_MULTILIBS=$LD
+ 
++# Resolve parent components before native Windows tools see multilib paths.
++# A relative source name can otherwise exceed MAX_PATH before normalization.
++srcdir=`cd "$srcdir" && pwd`
++
+ # Find the rest of the source tree framework.
+ # Default to --enable-multilib
+ # Check whether --enable-multilib was given.

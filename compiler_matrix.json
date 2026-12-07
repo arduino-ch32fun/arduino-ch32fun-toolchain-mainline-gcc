@@ -1,0 +1,76 @@
+{
+  "profiles": [
+    {
+      "id": "E",
+      "march": "rv32ec_xwchc",
+      "mabi": "ilp32e",
+      "single_thread_required": true,
+      "multi_thread_required": false,
+      "target_and_reason": "V003; no supported RTOS or multicore target in this profile"
+    },
+    {
+      "id": "EM",
+      "march": "rv32ec_zmmul_xwchc",
+      "mabi": "ilp32e",
+      "single_thread_required": true,
+      "multi_thread_required": false,
+      "target_and_reason": "V006/V007; current targets are below the core's 16 KiB RTOS minimum"
+    },
+    {
+      "id": "IMA",
+      "march": "rv32imac",
+      "mabi": "ilp32",
+      "single_thread_required": true,
+      "multi_thread_required": true,
+      "target_and_reason": "V103C8 or CH582/583 with FreeRTOS; must remain free of XW instructions"
+    },
+    {
+      "id": "IMAX",
+      "march": "rv32imac_xwchc",
+      "mabi": "ilp32",
+      "single_thread_required": true,
+      "multi_thread_required": true,
+      "target_and_reason": "V203/V208 with FreeRTOS; CH592 when explicitly targeting its full documented ISA"
+    },
+    {
+      "id": "IMB",
+      "march": "rv32imc_zba_zbb_zbs_xwchc",
+      "mabi": "ilp32",
+      "single_thread_required": true,
+      "multi_thread_required": true,
+      "target_and_reason": "CH572/CH585 with B enabled; test RTOS using an implemented backend and eligible package"
+    },
+    {
+      "id": "IMAF",
+      "march": "rv32imafc_xwchc",
+      "mabi": "ilp32f",
+      "single_thread_required": true,
+      "multi_thread_required": true,
+      "target_and_reason": "V307 FreeRTOS; also current conservative H417 compilation flags"
+    },
+    {
+      "id": "IMAFB",
+      "march": "rv32imafc_zba_zbb_zbs_xwchc",
+      "mabi": "ilp32f",
+      "single_thread_required": true,
+      "multi_thread_required": true,
+      "target_and_reason": "H417 V5F and V3F with B enabled; dual-core libc use requires multi even without FreeRTOS"
+    },
+    {
+      "id": "IMBV",
+      "march": "rv32imac_zba_zbb_zbs_zvbb_zve64x_xwchc",
+      "mabi": "ilp32",
+      "single_thread_required": true,
+      "multi_thread_required": true,
+      "target_and_reason": "V407/V467; compile/link now, runtime qualification awaits core and vector-context support"
+    },
+    {
+      "id": "IMC compatibility",
+      "march": "rv32imc_xwchc",
+      "mabi": "ilp32",
+      "single_thread_required": true,
+      "multi_thread_required": true,
+      "target_and_reason": "Current CH572/CH585/CH592 build selections, including BLE with FreeRTOS"
+    }
+  ]
+}

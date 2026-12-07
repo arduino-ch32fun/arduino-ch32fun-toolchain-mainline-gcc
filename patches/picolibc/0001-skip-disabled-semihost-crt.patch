@@ -1,0 +1,16 @@
+Subject: [PATCH] picocrt: skip semihost startup when semihosting is disabled
+
+Avoid including unavailable semihost.h in configurations with semihost=false.
+
+--- a/picocrt/meson.build
++++ b/picocrt/meson.build
+@@ -188,6 +188,9 @@
+     machine_suffix = machine['suffix']
+ 
+     foreach variant : picocrt_variants
++      if not get_option('semihost') and '-DCRT0_SEMIHOST' in variant['c_args']
++        continue
++      endif
+       variant_suffix = variant['suffix']
+       libcrt_name = 'crt0' + variant_suffix + machine_suffix
+       crt_name = libcrt_name + '.o'

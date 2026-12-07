@@ -1,0 +1,26 @@
+Subject: [PATCH] picolibc: retain the RISC-V ELF multilib compatibility check
+
+Replacing LIB_SPEC must not silently select the default library set for
+unsupported architecture/ABI requests. Preserve the bare-metal RISC-V guard.
+
+--- a/gcc/config/picolibc-spec.h
++++ b/gcc/config/picolibc-spec.h
+@@ -47,8 +47,17 @@
+  * Place the C library, libgcc and any oslib in a link group to resolve
+  * interdependencies
+  */
++/* Preserve the RISC-V ELF guard when replacing its library spec.  */
++#ifdef RISCV_USE_CUSTOMISED_MULTI_LIB
++#define PICOLIBC_MULTILIB_SPEC \
++  " %{!nostartfiles:%{!nodefaultlibs:%{!nolibc:%{!nostdlib:%:riscv_multi_lib_check()}}}}"
++#else
++#define PICOLIBC_MULTILIB_SPEC ""
++#endif
++
+ #undef LIB_SPEC
+-#define LIB_SPEC "--start-group -lc %{-oslib=*:-l%*} %(libgcc) --end-group"
++#define LIB_SPEC "--start-group -lc %{-oslib=*:-l%*} %(libgcc) --end-group" \
++  PICOLIBC_MULTILIB_SPEC
+ 
+ /* Select alternate crt0 version if --crt0 is specified */
+ #undef  STARTFILE_SPEC

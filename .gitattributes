@@ -1,0 +1,2 @@
+# Patch context must retain upstream LF endings on Windows checkouts.
+*.patch text eol=lf

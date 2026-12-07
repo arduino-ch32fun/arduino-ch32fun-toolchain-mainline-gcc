@@ -1,0 +1,5 @@
+{
+  "sources/binutils": "6ce87bbc521cf46eaee9a1f7ef61cee2cdfb3e32",
+  "sources/gcc": "78d4ac73dd391005b895a6148cd9831e28e1208b",
+  "sources/picolibc": "2ae376c6cdf4fef90ca2388ecf7a07457fa63cff"
+}

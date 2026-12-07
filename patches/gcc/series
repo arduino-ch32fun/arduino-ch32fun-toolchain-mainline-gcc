@@ -1,0 +1,6 @@
+# Applied in order to the pinned GCC 16.2.0 submodule revision.
+0001-riscv-xwchc.patch
+0002-riscv-wch-fast-interrupt.patch
+0003-picolibc-riscv-multilib-check.patch
+0004-libgcc-normalize-ranlib-paths.patch
+0005-libstdcxx-normalize-source-paths.patch

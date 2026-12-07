@@ -1,0 +1,172 @@
+Subject: [PATCH] RISC-V: support QingKe WCH-Interrupt-fast handlers
+
+Implement HPE integer preservation independently of Xwchc. Keep GCC 16's
+floating-point/FCSR handling and reject unimplemented vector/alternate context
+protocols. Inspired by David Carne's GCC 12 fast-interrupt patch; use an
+explicit integer register set instead of the ABI's call-clobbered set.
+Reference: https://github.com/xpack-dev-tools/riscv-none-elf-gcc-xpack/discussions/7
+
+diff --git a/gcc/config/riscv/riscv.cc b/gcc/config/riscv/riscv.cc
+index 7ca36b5..ebc0332 100644
+--- a/gcc/config/riscv/riscv.cc
++++ b/gcc/config/riscv/riscv.cc
+@@ -170,7 +170,7 @@ struct GTY(())  riscv_frame_info {
+ };
+ 
+ enum riscv_privilege_levels {
+-  UNKNOWN_MODE, SUPERVISOR_MODE, MACHINE_MODE, RNMI_MODE
++  UNKNOWN_MODE, SUPERVISOR_MODE, MACHINE_MODE, RNMI_MODE, WCH_FAST_MODE
+ };
+ 
+ struct GTY(()) mode_switching_info {
+@@ -7604,11 +7604,13 @@ riscv_handle_type_attribute (tree *node ATTRIBUTE_UNUSED, tree name, tree args,
+ 	    }
+ 	  else if (strcmp (string, "supervisor")
+ 		   && strcmp (string, "machine")
+-		   && strcmp (string, "rnmi"))
++		   && strcmp (string, "rnmi")
++		   && strcmp (string, "WCH-Interrupt-fast"))
+ 	    {
+ 	      warning (OPT_Wattributes,
+ 		       "argument to %qE attribute is not %<\"supervisor\"%>, "
+-		       "%<\"machine\"%>, or %<\"rnmi\"%>", name);
++		       "%<\"machine\"%>, %<\"rnmi\"%>, or "
++		       "%<\"WCH-Interrupt-fast\"%>", name);
+ 	      *no_add_attrs = true;
+ 	    }
+ 	}
+@@ -8560,11 +8562,33 @@ riscv_save_return_addr_reg_p (void)
+   return false;
+ }
+ 
++/* QingKe HPE preserves only these integer registers.  Do not use the ABI's
++   call-clobbered set: it also contains floating-point and vector registers,
++   which the hardware does not save.  RV32E implements only x0 through x15.  */
++static bool
++riscv_wch_hardware_saved_reg_p (unsigned int regno)
++{
++  if (TARGET_RVE && regno > 15)
++    return false;
++
++  return regno == RETURN_ADDR_REGNUM
++    || (regno >= 5 && regno <= 7)
++    || (regno >= 10 && regno <= 17)
++    || (regno >= 28 && regno <= 31);
++}
++
+ /* Return true if the current function must save register REGNO.  */
+ 
+ static bool
+ riscv_save_reg_p (unsigned int regno)
+ {
++  /* Suppress hardware-saved GPRs before the ordinary ra/callee-save rules.
++     All other state retains normal interrupt preservation, including FPRs.  */
++  if (cfun->machine->interrupt_handler_p
++      && cfun->machine->interrupt_mode == WCH_FAST_MODE
++      && riscv_wch_hardware_saved_reg_p (regno))
++    return false;
++
+   bool call_saved = !global_regs[regno] && !call_used_or_fixed_reg_p (regno);
+   bool might_clobber = crtl->saves_all_registers
+ 		       || df_regs_ever_live_p (regno);
+@@ -8790,7 +8814,10 @@ riscv_compute_frame_info (void)
+   /* In an interrupt function, there are two cases in which t0 needs to be used:
+      1, If we have a large frame, then we need to save/restore t0.  We check for
+      this before clearing the frame struct.
+-     2, Need to save and restore some CSRs in the frame.  */
++     2, Need to save and restore some CSRs in the frame.
++     Keep this forced t0 slot for WCH fast handlers too: FCSR preservation in
++     riscv_for_each_saved_reg is attached to it.  Removing the redundant GPR
++     save alone would lose the floating-point rounding mode and flags.  */
+   if (cfun->machine->interrupt_handler_p)
+     {
+       HOST_WIDE_INT step1 = riscv_first_stack_step (frame, frame->total_size);
+@@ -9837,6 +9864,19 @@ riscv_expand_prologue (void)
+   rtx insn, dwarf = NULL_RTX;
+   unsigned th_int_mask = 0;
+ 
++  /* Check after per-function target options have been restored.  HPE is an
++     RV32 integer context mechanism; vector CSRs and alternate interrupt/
++     shadow-stack protocols have not been implemented for this convention.  */
++  if (cfun->machine->interrupt_handler_p
++      && cfun->machine->interrupt_mode == WCH_FAST_MODE
++      && (TARGET_64BIT || TARGET_VECTOR || TARGET_ZFINX
++          || TARGET_XTHEADINT || TARGET_ZICFISS))
++    {
++      error ("WCH-Interrupt-fast requires RV32 without vector, Zfinx, "
++             "XTheadInt or Zicfiss extensions");
++      return;
++    }
++
+   if (flag_stack_usage_info)
+     current_function_static_stack_size = constant_lower_bound (remaining_size);
+ 
+@@ -10404,7 +10444,7 @@ riscv_expand_epilogue (int style)
+ 	emit_jump_insn (gen_riscv_sret ());
+       else if (mode == RNMI_MODE)
+ 	emit_jump_insn (gen_riscv_mnret ());
+-      else /* Must be MACHINE_MODE.  */
++      else /* MACHINE_MODE or WCH_FAST_MODE.  */
+ 	emit_jump_insn (gen_riscv_mret ());
+     }
+   else if (style != SIBCALL_RETURN)
+@@ -10424,6 +10464,12 @@ riscv_expand_epilogue (int style)
+ bool
+ riscv_epilogue_uses (unsigned int regno)
+ {
++  /* HPE restores these registers after mret, rather than the RTL epilogue.  */
++  if (epilogue_completed && cfun->machine->interrupt_handler_p
++      && cfun->machine->interrupt_mode == WCH_FAST_MODE
++      && riscv_wch_hardware_saved_reg_p (regno))
++    return false;
++
+   if (regno == RETURN_ADDR_REGNUM)
+     return true;
+ 
+@@ -12945,6 +12991,8 @@ riscv_get_interrupt_type (tree decl)
+ 	return SUPERVISOR_MODE;
+       else if (!strcmp (string, "rnmi"))
+ 	return RNMI_MODE;
++      else if (!strcmp (string, "WCH-Interrupt-fast"))
++	return WCH_FAST_MODE;
+       else /* Must be "machine".  */
+ 	return MACHINE_MODE;
+     }
+@@ -13168,6 +13216,12 @@ bool
+ riscv_hard_regno_rename_ok (unsigned from_regno ATTRIBUTE_UNUSED,
+ 			    unsigned to_regno)
+ {
++  /* Hardware preservation also permits late renaming to these GPRs.  */
++  if (cfun->machine->interrupt_handler_p
++      && cfun->machine->interrupt_mode == WCH_FAST_MODE
++      && riscv_wch_hardware_saved_reg_p (to_regno))
++    return true;
++
+   /* Interrupt functions can only use registers that have already been
+      saved by the prologue, even if they would normally be
+      call-clobbered.  */
+diff --git a/gcc/doc/extend.texi b/gcc/doc/extend.texi
+index 8815982..bf6ef61 100644
+--- a/gcc/doc/extend.texi
++++ b/gcc/doc/extend.texi
+@@ -8358,8 +8358,18 @@ void f (void) __attribute__ ((interrupt ("supervisor")));
+ @end smallexample
+ 
+ Permissible values for this parameter are @code{supervisor},
+-@code{machine}, and @code{rnmi}.  If there is no parameter, then it
+-defaults to @code{machine}.
++@code{machine}, @code{rnmi}, and @code{WCH-Interrupt-fast}.  If there is no
++parameter, then it defaults to @code{machine}.
++
++@code{WCH-Interrupt-fast} generates an RV32 machine-mode handler for QingKe
++hardware prologue/epilogue (HPE).  Startup code must enable HPE before entering
++such a handler and must respect the device's hardware-stack nesting limits.
++The compiler omits saves of the integer registers preserved by HPE, retains
++software preservation of other registers and floating-point control/status,
++and returns with @code{mret}.  This attribute does not enable HPE and does not
++require the @code{Xwchc} instruction extension.  Vector, Zfinx, XTheadInt and
++Zicfiss configurations are not supported.  A handler must return @code{void},
++take no arguments, and must not also have the @code{naked} attribute.
+ 
+ @atindex @code{riscv_vector_cc}, RISC-V
+ @item riscv_vector_cc
