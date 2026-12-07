@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -93,10 +94,54 @@ class ReuseTests(unittest.TestCase):
             header.parent.mkdir(parents=True)
             header.write_text("// configuration")
 
+            # Exercise real Git validation with overlapping patches and a newly
+            # added file. Independent reverse checks would reject the first patch.
+            series = {}
+            revisions = {}
+
+            for component in ("gcc", "picolibc"):
+
+                prepared = build / "src" / component
+
+                prepared.mkdir(parents=True)
+                builder.run("git", "init", "--quiet", prepared)
+                (prepared / "example").write_text("original\n")
+                builder.run("git", "add", "example", cwd=prepared)
+                builder.run("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--quiet", "-m", "base", cwd=prepared)
+
+                # Use actual commit IDs in the manifest so revision checking stays real.
+                revisions[component] = builder.output("git", "rev-parse", "HEAD", cwd=prepared)
+                sources[component]["revision"] = revisions[component]
+                series[component] = []
+
+                for number, (before, after) in enumerate((("original", "first"), ("first", "second"))):
+
+                    patch_file = root / f"{component}-{number}.patch"
+                    content = f"diff --git a/example b/example\n--- a/example\n+++ b/example\n@@ -1 +1 @@\n-{before}\n+{after}\n"
+
+                    # The first patch also adds an untracked source file, as GCC's
+                    # patches do. Validation must include it in the temporary index.
+                    if number == 0:
+                        content += "diff --git a/added b/added\nnew file mode 100644\n--- /dev/null\n+++ b/added\n@@ -0,0 +1 @@\n+added content\n"
+
+                    patch_file.write_text(content)
+                    builder.run("git", "apply", patch_file, cwd=prepared)
+                    series[component].append(patch_file)
+
+            # Refresh the manifests after assigning the real source revisions.
+            for directory in (build, source):
+                (directory / "manifest.json").write_text(json.dumps(base))
+
+            previous["base_manifest_sha256"] = hashlib.sha256((source / "manifest.json").read_bytes()).hexdigest()
+            real_output = builder.output
+            prepared = build / "src/picolibc"
+            status_before = real_output("git", "status", "--porcelain", cwd=prepared)
+            index_before = (prepared / ".git/index").read_bytes()
+
             def output(*args, **kwargs):
-                # Report the synthetic prepared-source revision when the orchestrator checks provenance.
+                # Keep Git queries real while replacing only compiler queries.
                 if args[0] == "git":
-                    return "pin"
+                    return real_output(*args, **kwargs)
 
                 # Model a compiler with one default multilib and the expected versioned C++ header directory.
                 return "16.2.0" if args[-1] == "-dumpversion" else "."
@@ -104,7 +149,7 @@ class ReuseTests(unittest.TestCase):
             # Limit the matrix to one variant and intercept source/compiler queries without bypassing reuse checks.
             with (
                 patch.object(builder, "inputs", return_value=sources),
-                patch.object(builder, "patches", return_value=[]),
+                patch.object(builder, "patches", side_effect=lambda component: series[component]),
                 patch.object(builder, "output", side_effect=output),
                 patch.object(builder, "TARGETS", [{"arch": "rv32imac", "abi": "ilp32", "multi_thread_required": True,}]),
             ):
@@ -132,3 +177,19 @@ class ReuseTests(unittest.TestCase):
 
                 # Static releases must not gain Python-dependent profile launchers during reuse.
                 self.assertFalse((prefix / "bin/riscv-none-elf-gcc-multi").exists())
+
+                # Successful validation must leave both working files and the
+                # original index intact; only its disposable index is reversed.
+                self.assertEqual(real_output("git", "status", "--porcelain", cwd=prepared), status_before)
+                self.assertEqual((prepared / ".git/index").read_bytes(), index_before)
+                self.assertEqual((prepared / "example").read_text(), "second\n")
+
+                # A damaged patch result must still fail before profile reuse.
+                (prepared / "example").write_text("damaged\n")
+
+                with self.assertRaises(subprocess.CalledProcessError):
+                    build_profiles.build_profiles(build, 36, reuse=source)
+
+                # Failure must also leave the real source and index untouched.
+                self.assertEqual((prepared / "example").read_text(), "damaged\n")
+                self.assertEqual((prepared / ".git/index").read_bytes(), index_before)

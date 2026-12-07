@@ -5,6 +5,7 @@ import json
 import os
 import shlex
 import shutil
+import tempfile
 
 import build as builder
 
@@ -54,10 +55,31 @@ def build_profiles(build, jobs, reuse=None):
         ):
             raise RuntimeError(f"Prepared {component} source revision differs")
 
-        for patch in builder.patches(component):
-            # Native Windows generators emit CRLF in patched generated files.
-            # Accept whitespace differences while still checking patch content.
-            builder.run("git", "apply", "--reverse", "--check", "--ignore-space-change", patch, cwd=prepared)
+        series = builder.patches(component)
+
+        if series:
+            # Later patches can change earlier patches' context. Undo them in
+            # reverse order in a disposable index so each check sees the right state.
+            # The prepared sources and their real Git index remain untouched.
+            with tempfile.TemporaryDirectory(prefix="profile-patch-check-") as temporary:
+
+                check_env = os.environ.copy()
+                check_env["GIT_INDEX_FILE"] = os.path.join(temporary, "index")
+
+                # Ask Git which files the series touches, including newly added
+                # files that are not tracked in the original source revision.
+                statistics = builder.output("git", "apply", "--numstat", "-z", *series, cwd=prepared)
+                paths = sorted({entry.split("\t", 2)[2] for entry in statistics.split("\0") if entry})
+
+                # Snapshot those working files, including changes made during
+                # compilation. Avoid indexing unrelated generated build files.
+                builder.run("git", "read-tree", "HEAD", cwd=prepared, env=check_env)
+                builder.run("git", "add", "--force", "--all", "--", *paths, cwd=prepared, env=check_env)
+
+                for patch in reversed(series):
+                    # Apply each reversal to the temporary index so overlapping
+                    # patches are checked sequentially. Accept generated CRLF files.
+                    builder.run("git", "apply", "--cached", "--reverse", "--ignore-space-change", patch, cwd=prepared, env=check_env)
 
     # Profile settings and script hashes participate in resume compatibility.
     manifest = {
