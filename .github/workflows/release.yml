@@ -192,6 +192,24 @@ jobs:
         name: toolchain-${{ matrix.system }}
         path: build/releases
 
+    - name: Enable Windows long paths
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |-
+        # Set the machine policy before launching Python and the packaged tools.
+        $fileSystemKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem'
+
+        New-ItemProperty -Path $fileSystemKey -Name LongPathsEnabled -Value 1 -PropertyType DWord -Force | Out-Null
+
+        # Fail here if the runner did not accept the setting, and log its value.
+        $enabled = Get-ItemPropertyValue -Path $fileSystemKey -Name LongPathsEnabled
+
+        if ($enabled -ne 1) {
+          throw 'Windows long-path support was not enabled.'
+        }
+
+        Write-Host "LongPathsEnabled=$enabled"
+
     - name: Test relocated package with no build tool dependencies
       env:
         PACKAGE_SYSTEM: ${{ matrix.system }}

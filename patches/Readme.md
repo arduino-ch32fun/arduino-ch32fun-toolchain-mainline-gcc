@@ -32,6 +32,10 @@ Fixes Windows path-length failures when configuring GCC's C++ standard library.
 
 Adds support for building GCC to run on Windows ARM64.
 
+### [0007-windows-manifest-direct-link.patch](gcc/0007-windows-manifest-direct-link.patch)
+
+Keeps Windows long-path and UTF-8 support enabled when building GCC with LLVM-MinGW.
+
 ## Picolibc
 
 ### [0001-skip-disabled-semihost-crt.patch](picolibc/0001-skip-disabled-semihost-crt.patch)

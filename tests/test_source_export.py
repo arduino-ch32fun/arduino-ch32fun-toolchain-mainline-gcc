@@ -165,6 +165,16 @@ class SourceExportTests(unittest.TestCase):
                         self.assertEqual(records[component]['revision'], pins[f'sources/{component}'])
                         self.assertEqual((checkout / 'sources' / component / 'example').read_text(), 'pinned contents\n')
 
+                        # Preserve each upstream URL even though restoration did
+                        # not contact it. Checkout cleanup relies on this setting.
+                        origin = subprocess.check_output(['git', 'config', '--local', '--get', 'remote.origin.url'], cwd=checkout / 'sources' / component, text=True).strip()
+
+                        self.assertEqual(origin, str(base / component))
+
+                    # Run the exact submodule query used by actions/checkout's
+                    # credential cleanup; missing origin settings abort foreach.
+                    run(checkout, 'git', 'submodule', 'foreach', '--recursive', 'git config --local --show-origin --name-only --get-regexp remote.origin.url')
+
                     # Pin validation must still reject an altered source checkout.
                     gcc = checkout / 'sources/gcc'
 

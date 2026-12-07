@@ -226,12 +226,6 @@ for component in ("binutils", "gcc"):
         targets = ["all-gcc", "all-lto-plugin"]  # Build host executables and the host LTO plugin only.
         install = ["install-gcc", "install-lto-plugin"]  # Preserve the shared target libraries already installed.
 
-        if args.system == "windows_arm64":
-            # LLD's PE linker cannot perform the relocatable (-r) link used to
-            # merge GCC's UTF-8 resource object. Keep normal Windows code-page
-            # behavior for this host until that resource build supports LLD.
-            options.append("--disable-win32-utf8-manifest")  # LLD cannot perform the required PE relocatable link.
-
     # Resume configured host objects only after builder.prepare() accepted their manifest.
     if not (obj / "Makefile").exists():
         builder.run(build / "src" / component / "configure", *common, *options, cwd=obj, env=env)

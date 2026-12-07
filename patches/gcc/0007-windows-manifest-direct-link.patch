@@ -1,0 +1,70 @@
+Subject: [PATCH] Link Windows compiler manifests without a relocatable link
+
+LLD cannot merge PE objects with -r. Link the manifest resource directly
+into compiler executables so ARM64 retains UTF-8 and long-path support.
+
+diff --git a/gcc/configure.ac b/gcc/configure.ac
+--- a/gcc/configure.ac
++++ b/gcc/configure.ac
+@@ -1932,7 +1932,6 @@
+ if test "x$enable_win32_utf8_manifest" != xno; then
+   host_xmake_mingw=i386/x-mingw32-utf8
+   host_extra_gcc_objs_mingw=utf8rc-mingw32.o
+-  host_extra_objs_mingw=utf8-mingw32.o
+ fi
+ 
+ # --------------------------------------------------------
+diff --git a/gcc/configure b/gcc/configure
+--- a/gcc/configure
++++ b/gcc/configure
+@@ -13016,7 +13016,6 @@
+ if test "x$enable_win32_utf8_manifest" != xno; then
+   host_xmake_mingw=i386/x-mingw32-utf8
+   host_extra_gcc_objs_mingw=utf8rc-mingw32.o
+-  host_extra_objs_mingw=utf8-mingw32.o
+ fi
+ 
+ # --------------------------------------------------------
+diff --git a/gcc/config/i386/x-mingw32-utf8 b/gcc/config/i386/x-mingw32-utf8
+--- a/gcc/config/i386/x-mingw32-utf8
++++ b/gcc/config/i386/x-mingw32-utf8
+@@ -31,33 +31,9 @@
+   $(srcdir)/config/i386/winnt-utf8.manifest
+ 	$(WINDRES) $< $@
+ 
+-# Create an object file that just exports the global symbol
+-# HOST_EXTRA_OBJS_SYMBOL
+-sym-mingw32.o : $(srcdir)/config/i386/sym-mingw32.cc
+-	$(COMPILER) -c $<
+-
+-# Combine the two object files into one which has both the
+-# compiled utf8 resource and the HOST_EXTRA_OBJS_SYMBOL symbol.
+-# The resulting .o file gets added to host_extra_objs in
+-# config.host for mingw hosts and gets archived into
+-# libbackend.a which gets linked into the compiler proper.
+-# If nothing references it into libbackend.a, it will not
+-# get linked into the compiler proper eventually.
+-# Therefore we need to request the symbol at compiler link time.
+-# -nostdlib is required for supporting old gcc versions that
+-# don't apply it automatically with -r.
+-utf8-mingw32.o : utf8rc-mingw32.o sym-mingw32.o
+-	$(COMPILER) -r -nostdlib utf8rc-mingw32.o sym-mingw32.o -o $@
+-
+-# Force compilers to link against the utf8 resource by
+-# requiring the symbol to be defined.
+-# Otherwise the object file won't get linked in the compilers
+-# because nothing is referencing it in libbackend.a
+-# This is expected because the resource object is not supposed
+-# to have any symbols, it just has to be linked into the
+-# executable in order for Windows to use the utf8 code page.
+-# Some build environments are passing these flags to other
+-# programs as well, so make the symbol definition optional
+-# such that these programs don't fail to build when they
+-# don't find it.
+-$(COMPILERS) : override LDFLAGS += -Wl,--undefined=HOST_EXTRA_OBJS_SYMBOL
++# Link the resource directly into compiler executables. A resource has no
++# symbol to pull it out of libbackend.a, and merging it with a dummy symbol
++# using -r is unsupported by LLD's PE linker (used for Windows ARM64).
++# The drivers already link this object through host_extra_gcc_objs.
++$(COMPILERS) : utf8rc-mingw32.o
++$(COMPILERS) : override LDFLAGS += utf8rc-mingw32.o

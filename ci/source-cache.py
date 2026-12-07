@@ -154,6 +154,12 @@ for row in modules:
         subprocess.run(["git", "-C", str(destination), "config", "core.bare", "false"], check=True)
         # Preserve source LF bytes even when the runner's global Windows settings request conversion.
         subprocess.run(["git", "-C", str(destination), "config", "core.autocrlf", "false"], check=True)
+
+        # Restore the upstream identity omitted by the portable bare cache.
+        # actions/checkout cleanup queries every submodule's origin URL; a missing
+        # setting makes that query fail even after a successful build and upload.
+        subprocess.run(["git", "-C", str(destination), "config", "remote.origin.url", url], check=True)
+
         # Materialize exactly the pinned commit without fetching or following an upstream branch.
         subprocess.run(["git", "-C", str(destination), "checkout", "--detach", revision], check=True)
 
