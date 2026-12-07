@@ -1,0 +1,52 @@
+From b57684e037310a51bf3f5c5bdb2cab7b3862714c Mon Sep 17 00:00:00 2001
+From: Keith Packard <keithp@keithp.com>
+Date: Mon, 23 Nov 2026 06:18:45 +0000
+Subject: [PATCH] stdio: Don't leave freed locks behind in closed static
+ streams
+
+fclose on stdin, stdout or stderr closes the stream's lock and its
+bufio lock but left the pointers in the static FILE. At exit the
+stdout and stderr destructors flush those streams again, locking the
+freed mutex; once malloc had reused or relinked that memory, exit
+hung in futex_wait. gnulib's close_stdout (sed, grep, diffutils ...)
+closes stdout before exit, so every such program hung at exit.
+
+Clear the lock pointers when closing them, so a later use creates a
+fresh lock.
+
+Signed-off-by: Keith Packard <keithp@keithp.com>
+
+Backport note: adapted to the void-returning __flockfile_close helper in 1.8.12.
+---
+ libc/include/stdio-bufio.h | 1 +
+ libc/stdio/local-stdio.h   | 5 +++++
+ 2 files changed, 6 insertions(+)
+
+diff --git a/libc/include/stdio-bufio.h b/libc/include/stdio-bufio.h
+index b7fa28f..7b9ae5b 100644
+--- a/libc/include/stdio-bufio.h
++++ b/libc/include/stdio-bufio.h
+@@ -127,6 +127,7 @@ __bufio_lock_close(FILE *f)
+     if (bf->lock && bf->lock != __STDIO_LOCK_NONE) {
+         __lock_release(bf->lock);
+         __lock_close(bf->lock);
++        bf->lock = NULL;
+     }
+ #endif
+     (void)f;
+diff --git a/libc/stdio/local-stdio.h b/libc/stdio/local-stdio.h
+index 2182703..a13078b 100644
+--- a/libc/stdio/local-stdio.h
++++ b/libc/stdio/local-stdio.h
+@@ -316,6 +316,11 @@ __flockfile_close(FILE *f) __stdio_release_file(f) __no_thread_safety_analysis
+     if (f->lock && f->lock != __STDIO_LOCK_NONE) {
+         fflush(f);
+         __lock_close(f->lock);
++        /*
++         * Static streams (stdin, stdout, stderr) outlive fclose and
++         * are still flushed at exit; don't leave a freed lock behind
++         */
++        f->lock = NULL;
+     }
+ #endif
+ }

@@ -17,6 +17,10 @@ case "$system" in
   windows_amd64)
     requirements+=(x86_64-w64-mingw32-gcc-posix:gcc-mingw-w64-x86-64-posix
                    x86_64-w64-mingw32-g++-posix:g++-mingw-w64-x86-64-posix) ;;
+  windows_x86)
+    requirements+=(i686-w64-mingw32-gcc-posix:gcc-mingw-w64-i686-posix
+                   i686-w64-mingw32-g++-posix:g++-mingw-w64-i686-posix) ;;
+  windows_arm64) ;; # Pinned LLVM-MinGW below supplies the ARM64 Windows tools.
   linux_aarch64)
     requirements+=(aarch64-linux-gnu-gcc:gcc-aarch64-linux-gnu
                    aarch64-linux-gnu-g++:g++-aarch64-linux-gnu) ;;
@@ -29,11 +33,15 @@ esac
 
 # A cross compiler on PATH is not enough: packaging also needs its matching
 # object inspection and stripping tools. Check the entire set before APT runs.
-if [[ "$system" == windows_amd64 || "$system" == linux_aarch64 ]]; then
+if [[ "$system" == windows_amd64 || "$system" == windows_x86 || "$system" == linux_aarch64 ]]; then
   triple=aarch64-linux-gnu
   [[ "$system" != windows_amd64 ]] || triple=x86_64-w64-mingw32
   package=binutils-$triple
   [[ "$system" != windows_amd64 ]] || package=binutils-mingw-w64-x86-64
+  if [[ "$system" == windows_x86 ]]; then
+    triple=i686-w64-mingw32
+    package=binutils-mingw-w64-i686
+  fi
   for tool in ar as ranlib nm ld strip objdump; do
     requirements+=("$triple-$tool:$package")
   done
@@ -52,11 +60,25 @@ if (( ${#missing[@]} )); then
 fi
 
 # Select POSIX MinGW explicitly instead of relying on the runner's alternatives.
-if [[ "$system" == windows_amd64 ]]; then
+if [[ "$system" == windows_amd64 || "$system" == windows_x86 ]]; then
+  triple=x86_64-w64-mingw32
+  [[ "$system" != windows_x86 ]] || triple=i686-w64-mingw32
   mkdir -p "$RUNNER_TEMP/ch32-tools"
-  ln -sf "$(command -v x86_64-w64-mingw32-gcc-posix)" "$RUNNER_TEMP/ch32-tools/x86_64-w64-mingw32-gcc"
-  ln -sf "$(command -v x86_64-w64-mingw32-g++-posix)" "$RUNNER_TEMP/ch32-tools/x86_64-w64-mingw32-g++"
+  ln -sf "$(command -v "$triple-gcc-posix")" "$RUNNER_TEMP/ch32-tools/$triple-gcc"
+  ln -sf "$(command -v "$triple-g++-posix")" "$RUNNER_TEMP/ch32-tools/$triple-g++"
   echo "$RUNNER_TEMP/ch32-tools" >> "$GITHUB_PATH"
+fi
+
+if [[ "$system" == windows_arm64 ]]; then
+  toolchain=llvm-mingw-20261202-ucrt-ubuntu-22.04-x86_64
+  archive="$RUNNER_TEMP/$toolchain.tar.xz"
+  curl -fL --retry 3 \
+    "https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/$toolchain.tar.xz" \
+    -o "$archive"
+  printf '%s  %s\n' a6e2251b0e80035795726afe6b8f5be7c095826ff28434188ce18c4b82f0802b "$archive" | sha256sum -c -
+  tar -xJf "$archive" -C "$RUNNER_TEMP"
+  rm "$archive"
+  echo "$RUNNER_TEMP/$toolchain/bin" >> "$GITHUB_PATH"
 fi
 
 if [[ "$system" == darwin_* ]]; then

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tarfile
 import urllib.error
@@ -15,6 +16,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
+# Share the supported package-host list with build and validation scripts.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from host_platform import SYSTEMS
 
@@ -22,6 +24,7 @@ from host_platform import SYSTEMS
 def release_files(directory, tag, systems=SYSTEMS):
     """Validate the complete platform set before creating any remote release."""
 
+    # Derive the embedded package version from the requested release tag.
     version = tag.removeprefix("v")
 
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", version):
@@ -34,15 +37,15 @@ def release_files(directory, tag, systems=SYSTEMS):
 
     for system in systems:
 
+        # Locate exactly one archive for each required host, including nested downloaded artifact folders.
         name = f"toolchain-riscv-{version}-picolibc-static-{system}.tar.gz"
-
         matches = list(directory.rglob(name))
 
         if len(matches) != 1:
             raise RuntimeError(f"Expected exactly one {name}, got {len(matches)}")
 
+        # Pair the selected archive with its checksum sidecar before inspecting package identity.
         archive = matches[0]
-
         checksum = archive.with_name(name + ".sha256")
 
         # Verify compressed bytes and embedded identity, not just the artifact filename.
@@ -52,54 +55,85 @@ def release_files(directory, tag, systems=SYSTEMS):
         if checksum.read_text().strip() != f"{actual}  {name}":
             raise RuntimeError(f"Invalid checksum for {name}")
 
+        # Read the embedded identity without extracting or executing release contents.
         with tarfile.open(archive) as tar:
             package = json.load(tar.extractfile("package.json"))
 
         if package["system"] != [system] or package["version"] != version:
             raise RuntimeError(f"Incorrect package identity: {name}")
 
+        # Upload the verified archive and its matching checksum as a pair.
         files.extend((archive, checksum))
 
     return files
 
 
-def publish(provider, server, repository, tag, files, *, date_tag=False, target=None, check_auth=False):
+def release_notes(root, target, tag=None):
+    """List commits since the nearest earlier release tag reachable from the built revision."""
+
+    # A shallow checkout could omit the previous tag and report an incomplete first release.
+    shallow = subprocess.check_output(["git", "rev-parse", "--is-shallow-repository"], cwd=root, text=True).strip()
+
+    if shallow == "true":
+        raise RuntimeError("Release notes require full Git history and tags; use checkout fetch-depth: 0")
+
+    # Resolve once so the notes describe the built revision, even if another branch advances.
+    revision = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options", f"{target}^{{commit}}"], cwd=root, text=True).strip()
+
+    # Ignore unrelated tags and tags from branches not included in this release.
+    tags = subprocess.check_output(["git", "tag", "--merged", revision], cwd=root, text=True).splitlines()
+    candidates = [name for name in tags if name != tag and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?|[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[0-9]+)?", name)]
+
+    if candidates:
+
+        # Git chooses by ancestry, rather than lexical version order or tag creation date.
+        matches = [argument for name in candidates for argument in ("--match", name)]
+        previous = subprocess.check_output(["git", "describe", "--tags", "--abbrev=0", *matches, revision], cwd=root, text=True).strip()
+        commit_range = f"refs/tags/{previous}..{revision}"
+        heading = f"## Changes since {previous}"
+        
+    else:
+        # The first release has no baseline; include the history leading to its exact revision.
+        commit_range = revision
+        heading = "## Changes in the first release"
+
+    # Keep merge commits and list subjects oldest first, with short hashes for reference.
+    changes = subprocess.check_output(["git", "log", "--reverse", "--format=- %s (%h)", commit_range, "--"], cwd=root, text=True).strip()
+
+    return heading + "\n\n" + (changes or "No new commits since the previous release tag.")
+
+
+def publish(provider, server, repository, tag, files, *, date_tag=False, target=None, check_auth=False, notes=None):
     """Upload a complete draft, then make it public only after every asset succeeds."""
 
+    # Read credentials from the environment so they are not embedded in source or CLI arguments.
     token = os.environ.get("RELEASE_TOKEN", "").strip()
+
     if not token:
         raise ValueError("RELEASE_TOKEN is empty; supply the Actions job token or a repository-write token")
 
+    # Use the provider's API root while preserving the caller's configured server.
     api = server.rstrip("/") + ("/api/v1" if provider == "gitea" else "")
 
     # Provider authentication and endpoint layout differ; asset validation is shared.
-    repo = "/repos/" + "/".join(
-        urllib.parse.quote(part, safe="") for part in repository.split("/")
-    )
+    repo = "/repos/" + "/".join(urllib.parse.quote(part, safe="") for part in repository.split("/"))
 
     def request(method, url, data=None, content_type="application/json"):
         """Send an authenticated API request without logging the release token."""
 
+        # Require TLS for every request that carries the release credential.
         if not url.startswith("https://"):
             raise ValueError("Release API requires HTTPS")
 
+        # Encode API objects as JSON; binary asset bodies are already prepared by the caller.
         if isinstance(data, dict):
             data = json.dumps(data).encode()
 
-        req = urllib.request.Request(
-            url,
-            data=data,
-            method=method,
-            headers={
-                "Authorization": ("token " if provider == "gitea" else "Bearer ")
-                + token,
-                "Content-Type": content_type,
-                "Accept": "application/json",
-            },
-        )
+        # Apply provider-specific authentication and the content type required by this request.
+        req = urllib.request.Request(url, data=data, method=method, headers={"Authorization": ("token " if provider == "gitea" else "Bearer ") + token, "Content-Type": content_type, "Accept": "application/json",})
 
+        # Bound the request wait and decode a JSON response only when a body is present.
         with urllib.request.urlopen(req, timeout=300) as response:
-
             body = response.read()
 
             return json.loads(body) if body else None
@@ -109,9 +143,11 @@ def publish(provider, server, repository, tag, files, *, date_tag=False, target=
         # This read-only check runs before building; it creates no tag or draft.
         request("GET", api + repo)
         print("Release API authentication check passed.", flush=True)
+
         return
 
     if date_tag:
+        # Require an exact built commit for Gitea date tags so publication cannot tag a moving branch.
         if provider != "gitea" or not target or not re.fullmatch(r"[0-9a-fA-F]{40}", target):
             raise ValueError("Date-tag publication requires Gitea and the built commit SHA")
 
@@ -121,19 +157,23 @@ def publish(provider, server, repository, tag, files, *, date_tag=False, target=
         suffix = 0
 
         while True:
+            # Try the UTC date first, then increasing suffixes when earlier runs occupied that date.
             tag = date if suffix == 0 else f"{date}-{suffix}"
             tag_url = api + repo + "/tags/" + tag
 
             try:
+                # Probe tag existence; only a 404 means this candidate can be reserved.
                 request("GET", tag_url)
             except urllib.error.HTTPError as error:
                 if error.code != 404:
                     raise
             else:
                 suffix += 1
+
                 continue
 
             try:
+                # Reserve the candidate tag at the built commit and handle a concurrent name collision below.
                 request("POST", api + repo + "/tags", {"tag_name": tag, "target": target})
             except urllib.error.HTTPError as error:
                 if error.code not in (409, 422):
@@ -143,6 +183,7 @@ def publish(provider, server, repository, tag, files, *, date_tag=False, target=
                 # retry a confirmed collision; permissions/validation errors fail.
                 request("GET", tag_url)
                 suffix += 1
+
                 continue
 
             print(f"Created tag {tag} at {target}", flush=True)
@@ -150,33 +191,24 @@ def publish(provider, server, repository, tag, files, *, date_tag=False, target=
 
     # Never silently overwrite an existing release or its assets.
     try:
-        request(
-            "GET", api + repo + "/releases/tags/" + urllib.parse.quote(tag, safe="")
-        )
+        request("GET", api + repo + "/releases/tags/" + urllib.parse.quote(tag, safe=""))
     except urllib.error.HTTPError as error:
         if error.code != 404:
             raise
     else:
-        raise RuntimeError(
-            "Release already exists; remove the failed draft or use a new tag"
-        )
+        raise RuntimeError("Release already exists; remove the failed draft or use a new tag")
+
+    # Include the changes in the draft from the start, so failed uploads retain their release notes.
+    body = "Standalone CH32 GCC toolchains for the platforms attached to this release. Includes picolibc single/multi libraries from compiler_matrix.json and SHA-256 checksums."
+
+    if notes:
+        body += "\n\n" + notes
 
     # Leave failed uploads as a draft so a partial release is never published.
-    release = request(
-        "POST",
-        api + repo + "/releases",
-        {
-            "tag_name": tag,
-            "name": tag,
-            "draft": True,
-            "prerelease": False if date_tag else "-" in tag,
-            "body": "Standalone CH32 GCC toolchains for the platforms attached to this release. "
-            "Includes picolibc single/multi libraries from compiler_matrix.json and SHA-256 checksums.",
-        },
-    )
+    release = request("POST", api + repo + "/releases", {"tag_name": tag, "name": tag, "draft": True, "prerelease": False if date_tag else "-" in tag, "body": body})
 
     for path in files:
-
+        # URL-encode the asset filename independently from its upload body.
         query = urllib.parse.urlencode({"name": path.name})
 
         # GitHub accepts raw bytes; Gitea expects an attachment multipart field.
@@ -185,55 +217,51 @@ def publish(provider, server, repository, tag, files, *, date_tag=False, target=
 
             request("POST", url, path.read_bytes(), "application/octet-stream")
         else:
+            # Create a unique multipart boundary for Gitea's attachment upload format.
             boundary = uuid.uuid4().hex
 
-            payload = (
-                f'--{boundary}\r\nContent-Disposition: form-data; name="attachment"; '
-                f'filename="{path.name}"\r\nContent-Type: application/octet-stream\r\n\r\n'
-            ).encode()
+            payload = (f'--{boundary}\r\nContent-Disposition: form-data; name="attachment"; ' f'filename="{path.name}"\r\nContent-Type: application/octet-stream\r\n\r\n').encode()
 
+            # Append the asset bytes and closing multipart delimiter before sending the attachment.
             payload += path.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
 
-            request(
-                "POST",
-                api + repo + f"/releases/{release['id']}/assets?" + query,
-                payload,
-                f"multipart/form-data; boundary={boundary}",
-            )
+            request("POST", api + repo + f"/releases/{release['id']}/assets?" + query, payload, f"multipart/form-data; boundary={boundary}")
 
         print(f"Uploaded {path.name}", flush=True)
 
     # This is the only step that exposes the release publicly.
     request("PATCH", api + repo + f"/releases/{release['id']}", {"draft": False})
-
     print(f"Published {tag} with {len(files)} assets.")
 
 
 if __name__ == "__main__":
+    # Select the provider, repository, authentication check, or release publication mode.
     parser = argparse.ArgumentParser(description=__doc__)
 
     parser.add_argument("--provider", choices=("github", "gitea"), required=True)
-    parser.add_argument(
-        "--server", required=True, help="GitHub API base URL or Gitea instance URL"
-    )
+    parser.add_argument("--server", required=True, help="GitHub API base URL or Gitea instance URL")
     parser.add_argument("--repository", required=True)
+
+    # Choose authentication checking or one release-tag mode.
     selection = parser.add_mutually_exclusive_group(required=True)
+
     selection.add_argument("--check-auth", action="store_true", help="Check API credentials without publishing")
     selection.add_argument("--tag")
     selection.add_argument("--date-tag", action="store_true", help="Create a unique UTC date tag (Gitea)")
+
     parser.add_argument("--target", help="Exact commit SHA built by this run")
     parser.add_argument("--package-version", help="Embedded package version for date-tag releases")
     parser.add_argument("--directory", type=Path, default=Path("build/releases"))
 
-    # Workflows may explicitly select a subset; the default still requires all five.
+    # Workflows may explicitly select a subset; the default requires every supported platform.
     parser.add_argument("--systems", nargs="+", choices=SYSTEMS, default=SYSTEMS)
-
     args = parser.parse_args()
 
     # Reject missing credentials before reading large archives or touching the API.
     if not os.environ.get("RELEASE_TOKEN", "").strip():
         parser.error("RELEASE_TOKEN is empty; supply the Actions job token or a repository-write token")
 
+    # Allow an early credentials probe without reading packages or creating remote objects.
     if args.check_auth:
         publish(args.provider, args.server, args.repository, None, [], check_auth=True)
         sys.exit(0)
@@ -247,5 +275,8 @@ if __name__ == "__main__":
     # version and the checksums of the exact archives that passed native testing.
     files = release_files(args.directory, args.package_version if args.date_tag else args.tag, args.systems)
 
-    publish(args.provider, args.server, args.repository, args.tag, files,
-            date_tag=args.date_tag, target=args.target)
+    # Generate notes before reserving a date tag or creating any remote release objects.
+    notes = release_notes(Path(__file__).resolve().parents[1], args.target if args.date_tag else args.tag, None if args.date_tag else args.tag)
+
+    # Publish only after local validation has accepted every required archive and checksum.
+    publish(args.provider, args.server, args.repository, args.tag, files, date_tag=args.date_tag, target=args.target, notes=notes)

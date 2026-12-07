@@ -1,0 +1,106 @@
+From 7e68122a59ba37437a4bf9043b362b9e6f53b268 Mon Sep 17 00:00:00 2001
+From: Keith Packard <keithp@keithp.com>
+Date: Sat, 21 Nov 2026 05:15:01 +0000
+Subject: [PATCH] stdio: Make bufio locks optional, just like full stdio locks
+
+For functions which create temporary bufio files used
+within a single thread, locking is not required. Allow that code to
+set the lock pointer to a magic value which skips lock calls.
+
+Signed-off-by: Keith Packard <keithp@keithp.com>
+
+Backport note: adapted the lock sentinel rename to the 1.8.12 header layout.
+---
+ libc/include/stdio-bufio.h |  8 +++++---
+ libc/include/stdio.h       |  2 ++
+ libc/stdio/local-stdio.h   | 10 +++++-----
+ 3 files changed, 12 insertions(+), 8 deletions(-)
+
+diff --git a/libc/include/stdio-bufio.h b/libc/include/stdio-bufio.h
+index cb4cbdb..b7fa28f 100644
+--- a/libc/include/stdio-bufio.h
++++ b/libc/include/stdio-bufio.h
+@@ -124,7 +124,7 @@ __bufio_lock_close(FILE *f)
+ {
+ #ifdef __STDIO_BUFIO_LOCKING
+     struct __file_bufio *bf = (struct __file_bufio *)f;
+-    if (bf->lock) {
++    if (bf->lock && bf->lock != __STDIO_LOCK_NONE) {
+         __lock_release(bf->lock);
+         __lock_close(bf->lock);
+     }
+@@ -139,7 +139,8 @@ __bufio_lock(FILE *f)
+     struct __file_bufio *bf = (struct __file_bufio *)f;
+     if (!bf->lock)
+         __bufio_lock_init(f);
+-    __lock_acquire(bf->lock);
++    if (bf->lock != __STDIO_LOCK_NONE)
++        __lock_acquire(bf->lock);
+ #endif
+     (void)f;
+ }
+@@ -150,7 +151,8 @@ __bufio_unlock(FILE *f)
+     (void)f;
+ #ifdef __STDIO_BUFIO_LOCKING
+     struct __file_bufio *bf = (struct __file_bufio *)f;
+-    __lock_release(bf->lock);
++    if (bf->lock != __STDIO_LOCK_NONE)
++        __lock_release(bf->lock);
+ #endif
+ }
+ 
+diff --git a/libc/include/stdio.h b/libc/include/stdio.h
+index ac8104d..67487c7 100644
+--- a/libc/include/stdio.h
++++ b/libc/include/stdio.h
+@@ -105,6 +105,8 @@ struct __file {
+ #endif
+ };
+ 
++#define __STDIO_LOCK_NONE ((_LOCK_RECURSIVE_T)(uintptr_t)1)
++
+ #ifdef __STDIO_LOCKING
+ #define __STDIO_UNLOCKED(_fn) _fn##_unlocked
+ #else
+diff --git a/libc/stdio/local-stdio.h b/libc/stdio/local-stdio.h
+index fdfab6b..087c773 100644
+--- a/libc/stdio/local-stdio.h
++++ b/libc/stdio/local-stdio.h
+@@ -268,8 +268,8 @@ void _bufio_exit_flush(void) __weak;
+ 
+ #ifdef __STDIO_LOCKING
+ void __flockfile_init(FILE *f);
+-#define __LOCK_NONE             ((_LOCK_RECURSIVE_T)(uintptr_t)1)
+-#define __LOCK_INIT_NONE        .lock = __LOCK_NONE
++#define __STDIO_LOCK_NONE             ((_LOCK_RECURSIVE_T)(uintptr_t)1)
++#define __LOCK_INIT_NONE        .lock = __STDIO_LOCK_NONE
+ #define __stdio_acquire_file(f) __acquire_capability((f)->lock)
+ #define __stdio_release_file(f) __release_capability((f)->lock)
+ #else
+@@ -291,7 +291,7 @@ __flockfile(FILE *f) __stdio_acquire_file(f) __no_thread_safety_analysis
+ #ifdef __STDIO_LOCKING
+     if (!f->lock)
+         __flockfile_init(f);
+-    if (f->lock != __LOCK_NONE)
++    if (f->lock != __STDIO_LOCK_NONE)
+         __lock_acquire_recursive(f->lock);
+ #endif
+ }
+@@ -301,7 +301,7 @@ __funlockfile(FILE *f) __stdio_release_file(f) __no_thread_safety_analysis
+ {
+     (void)f;
+ #ifdef __STDIO_LOCKING
+-    if (f->lock != __LOCK_NONE)
++    if (f->lock != __STDIO_LOCK_NONE)
+         __lock_release_recursive(f->lock);
+ #endif
+ }
+@@ -311,7 +311,7 @@ __flockfile_close(FILE *f) __stdio_release_file(f) __no_thread_safety_analysis
+ {
+     (void)f;
+ #ifdef __STDIO_LOCKING
+-    if (f->lock && f->lock != __LOCK_NONE) {
++    if (f->lock && f->lock != __STDIO_LOCK_NONE) {
+         fflush(f);
+         __lock_close(f->lock);
+     }

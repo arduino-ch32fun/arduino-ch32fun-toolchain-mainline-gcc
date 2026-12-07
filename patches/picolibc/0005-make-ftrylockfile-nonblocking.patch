@@ -1,0 +1,138 @@
+From 33fa153ea822ac9e35869edc5dfd0affd680f6ad Mon Sep 17 00:00:00 2001
+From: Keith Packard <keithp@keithp.com>
+Date: Mon, 23 Nov 2026 06:18:40 +0000
+Subject: [PATCH] stdio: Make ftrylockfile non-blocking.
+
+Add another mutex hook, __retarget_lock_try_acquire_recursive, which
+returns zero if it can acquire without blocking and non-zero (without
+acquiring) if it would have to block.
+
+ftrylockfile uses this new hook if available to avoid blocking. If it
+isn't available, it falls back to blocking for the mutex.
+
+Signed-off-by: Keith Packard <keithp@keithp.com>
+
+Backport note: replaced the older 1.8.12 ftrylockfile implementation and included the required per-file try-lock annotations.
+---
+ doc/locking.md            |  6 ++++++
+ libc/include/sys/lock.h   |  2 ++
+ libc/misc/lock.c          |  7 +++++++
+ libc/stdio/ftrylockfile.c | 38 ++++++++++++++++++++++++++++----------
+ libc/stdio/local-stdio.h  |  2 ++
+ 5 files changed, 45 insertions(+), 10 deletions(-)
+
+diff --git a/doc/locking.md b/doc/locking.md
+index 7017b44..0e071a7 100644
+--- a/doc/locking.md
++++ b/doc/locking.md
+@@ -103,6 +103,12 @@ is statically initialized.
+ Acquire a recursive mutex. A thread may acquire a recursive
+ mutex multiple times.
+ 
++### `int __retarget_lock_try_acquire_recursive(_LOCK_T lock)`
++
++If another thread does not hold the mutex, acquire the mutex and
++return zero. If another thread does hold the mutex, do not wait,
++rather return a non-zero value without acquiring the mutex.
++
+ ### `void __retarget_lock_release_recursive(_LOCK_T lock)`
+ 
+ Release a recursive mutex. A thread thread must release the mutex as
+diff --git a/libc/include/sys/lock.h b/libc/include/sys/lock.h
+index cda5f05..328e7a9 100644
+--- a/libc/include/sys/lock.h
++++ b/libc/include/sys/lock.h
+@@ -39,6 +39,8 @@ void                   __retarget_lock_acquire(_LOCK_T lock) __acquire_capabilit
+ void                   __retarget_lock_acquire_recursive(_LOCK_T lock) __acquire_capability(lock);
+ void                   __retarget_lock_release(_LOCK_T lock) __release_capability(lock);
+ void                   __retarget_lock_release_recursive(_LOCK_T lock) __release_capability(lock);
++/* Returns 0 when the lock was acquired. Optional: callers check that it is defined. */
++int __retarget_lock_try_acquire_recursive(_LOCK_T lock) __try_acquire_capability(0, lock);
+ 
+ #define __lock_init(lock)              __retarget_lock_init(&lock)
+ #define __lock_init_recursive(lock)    __retarget_lock_init_recursive(&lock)
+diff --git a/libc/misc/lock.c b/libc/misc/lock.c
+index 2e963d4..a2e4cbe 100644
+--- a/libc/misc/lock.c
++++ b/libc/misc/lock.c
+@@ -122,6 +122,13 @@ __retarget_lock_acquire_recursive(_LOCK_T lock)
+     (void)lock;
+ }
+ 
++int __no_thread_safety_analysis
++__retarget_lock_try_acquire_recursive(_LOCK_T lock)
++{
++    (void)lock;
++    return 0;
++}
++
+ void __no_thread_safety_analysis
+ __retarget_lock_release(_LOCK_T lock)
+ {
+diff --git a/libc/stdio/ftrylockfile.c b/libc/stdio/ftrylockfile.c
+index d9e9c3a..ad758dc 100644
+--- a/libc/stdio/ftrylockfile.c
++++ b/libc/stdio/ftrylockfile.c
+@@ -35,17 +35,35 @@
+ 
+ #include "local-stdio.h"
+ 
+-/*
+- * This only serializes with other threads also using flockfile,
+- * but it's about as good as we can reasonably manage without
+- * actually adding per-file locking to every API. We also
+- * don't have any try-lock ability in the picolibc lock API, so
+- * we're stuck just blocking.
+- */
+-int __no_thread_safety_analysis
+-ftrylockfile(FILE *f)
++#ifndef __SINGLE_THREAD
++/* Lock implementations need not provide this; without it, ftrylockfile blocks */
++extern int __retarget_lock_try_acquire_recursive(_LOCK_T lock) __weak;
++
++static int __no_thread_safety_analysis
++try_lock(_LOCK_T lock)
++{
++    if (__retarget_lock_try_acquire_recursive)
++        return __retarget_lock_try_acquire_recursive(lock);
++    __lock_acquire_recursive(lock);
++    return 0;
++}
++#endif
++
++/* Returns zero when the lock was acquired, non-zero when another thread holds it */
++int
++ftrylockfile(FILE *f) __stdio_try_acquire_file(0, f) __no_thread_safety_analysis
+ {
++#ifdef __SINGLE_THREAD
+     (void)f;
+-    __LIBC_LOCK();
+     return 0;
++#elif defined(__STDIO_LOCKING)
++    if (!f->lock)
++        __flockfile_init(f);
++    if (f->lock == __STDIO_LOCK_NONE)
++        return 0;
++    return try_lock(f->lock);
++#else
++    (void)f;
++    return try_lock(&__lock___libc_recursive_mutex);
++#endif
+ }
+diff --git a/libc/stdio/local-stdio.h b/libc/stdio/local-stdio.h
+index 087c773..2182703 100644
+--- a/libc/stdio/local-stdio.h
++++ b/libc/stdio/local-stdio.h
+@@ -271,10 +271,12 @@ void __flockfile_init(FILE *f);
+ #define __STDIO_LOCK_NONE             ((_LOCK_RECURSIVE_T)(uintptr_t)1)
+ #define __LOCK_INIT_NONE        .lock = __STDIO_LOCK_NONE
+ #define __stdio_acquire_file(f) __acquire_capability((f)->lock)
++#define __stdio_try_acquire_file(r, f) __try_acquire_capability(r, (f)->lock)
+ #define __stdio_release_file(f) __release_capability((f)->lock)
+ #else
+ #define __LOCK_INIT_NONE
+ #define __stdio_acquire_file(f)
++#define __stdio_try_acquire_file(r, f)
+ #define __stdio_release_file(f)
+ #endif
+ 

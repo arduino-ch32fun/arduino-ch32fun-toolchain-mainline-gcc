@@ -1,0 +1,40 @@
+--- a/gcc/config.host
++++ b/gcc/config.host
+@@ -230,7 +230,7 @@
+     host_exeext=.exe
+     host_lto_plugin_soname=cyglto_plugin.dll
+     ;;
+-  i[34567]86-*-mingw32* | x86_64-*-mingw*)
++  i[34567]86-*-mingw32* | x86_64-*-mingw* | aarch64-*-mingw*)
+     host_xm_file=i386/xm-mingw32.h
+     host_xmake_file="${host_xmake_file} ${host_xmake_mingw} i386/x-mingw32"
+     host_extra_gcc_objs="${host_extra_gcc_objs} ${host_extra_gcc_objs_mingw} driver-mingw32.o"
+@@ -239,7 +239,7 @@
+     out_host_hook_obj=host-mingw32.o
+     host_lto_plugin_soname=liblto_plugin.dll
+     case ${host} in
+-      x86_64-*-*)
++      x86_64-*-* | aarch64-*-*)
+         use_long_long_for_widest_fast_int=yes
+         ;;
+     esac
+--- a/fixincludes/configure.ac
++++ b/fixincludes/configure.ac
+@@ -52,6 +52,7 @@
+ 	i?86-*-msdosdjgpp* | \
+ 	i?86-*-mingw32* | \
+ 	x86_64-*-mingw32* | \
++	aarch64-*-mingw32* | \
+ 	*-*-beos* | \
+         *-*-*vms*)
+ 		TARGET=twoprocess
+--- a/fixincludes/configure
++++ b/fixincludes/configure
+@@ -4820,6 +4820,7 @@
+ 	i?86-*-msdosdjgpp* | \
+ 	i?86-*-mingw32* | \
+ 	x86_64-*-mingw32* | \
++	aarch64-*-mingw32* | \
+ 	*-*-beos* | \
+         *-*-*vms*)
+ 		TARGET=twoprocess

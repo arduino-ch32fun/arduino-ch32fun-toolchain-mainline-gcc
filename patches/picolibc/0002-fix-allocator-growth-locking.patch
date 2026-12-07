@@ -1,0 +1,177 @@
+From 02e35c5ca0acfc701f721e8d7ae1a1407e349ecc Mon Sep 17 00:00:00 2001
+From: Keith Packard <keithp@keithp.com>
+Date: Sun, 15 Nov 2026 11:01:17 -0800
+Subject: [PATCH] stdlib: Fix locking when extending the last chunk in memory
+
+When we try to grow the chunk at the end of the heap with sbrk, if
+that returns a block of memory at an unexpected address, we free
+it. That used make_free_chunk, which took the C library lock which we
+already hold.
+
+Rewrite stuff so we can share the code which adds to the free arena.
+
+Backport note: adapted the malloc free-list references to the 1.8.12 layout.
+
+Signed-off-by: Keith Packard <keithp@keithp.com>
+---
+ libc/stdlib/free.c         | 62 ++++++++++++++++++++++++++--------------------
+ libc/stdlib/local-malloc.h |  3 +++
+ libc/stdlib/malloc.c       | 23 +++++++++++++----
+ 3 files changed, 56 insertions(+), 32 deletions(-)
+
+diff --git a/libc/stdlib/free.c b/libc/stdlib/free.c
+index c57444a..037e8c1 100644
+--- a/libc/stdlib/free.c
++++ b/libc/stdlib/free.c
+@@ -37,34 +37,15 @@
+  *  high.  Then merge with neighbor chunks if adjacent.
+  */
+ 
++/*
++ * Insert a chunk already marked free into the free lists, merging it
++ * with its neighbors. The caller holds the malloc lock.
++ */
+ void __disable_sanitizer
+-__malloc_free(void *free_p)
++__malloc_insert_free(chunk_t *p_to_free)
+ {
+-    chunk_t  *p_to_free;
+     chunk_t **p, *c;
+ 
+-    if (free_p == NULL)
+-        return;
+-
+-    p_to_free = ptr_to_chunk(free_p);
+-
+-    if (!_check_busy(p_to_free, "free: double free\n"))
+-        return;
+-
+-#ifdef __MALLOC_CLEAR_FREED
+-    memset(p_to_free, 0, chunk_usable(p_to_free));
+-#else
+-    p_to_free->next = NULL;
+-#endif
+-
+-#if MALLOC_DEBUG
+-    __malloc_validate_chunk(p_to_free);
+-#endif
+-
+-    _mark_free(p_to_free);
+-
+-    MALLOC_LOCK;
+-
+ #if __MALLOC_SMALL_BUCKET
+     size_t s = _size(p_to_free);
+     if (s <= MALLOC_MAX_BUCKET) {
+@@ -74,7 +55,7 @@ __malloc_free(void *free_p)
+             p = &__malloc_bucket_list[bucket];
+             p_to_free->next = *p;
+             *p = p_to_free;
+-            goto unlock;
++            return;
+         }
+     }
+ #endif
+@@ -86,7 +67,7 @@ __malloc_free(void *free_p)
+             /* Check for double free */
+             if (p_to_free == c) {
+                 errno = ENOMEM;
+-                goto unlock;
++                return;
+             }
+ 
+             break;
+@@ -142,8 +123,35 @@ no_insert:
+         }
+     }
+ #endif
++}
+ 
+-unlock:
++void __disable_sanitizer
++__malloc_free(void *free_p)
++{
++    chunk_t *p_to_free;
++
++    if (free_p == NULL)
++        return;
++
++    p_to_free = ptr_to_chunk(free_p);
++
++    if (!_check_busy(p_to_free, "free: double free\n"))
++        return;
++
++#ifdef __MALLOC_CLEAR_FREED
++    memset(p_to_free, 0, chunk_usable(p_to_free));
++#else
++    p_to_free->next = NULL;
++#endif
++
++#if MALLOC_DEBUG
++    __malloc_validate_chunk(p_to_free);
++#endif
++
++    _mark_free(p_to_free);
++
++    MALLOC_LOCK;
++    __malloc_insert_free(p_to_free);
+     MALLOC_UNLOCK;
+ }
+ 
+diff --git a/libc/stdlib/local-malloc.h b/libc/stdlib/local-malloc.h
+index e171a16..0fe7e9b 100644
+--- a/libc/stdlib/local-malloc.h
++++ b/libc/stdlib/local-malloc.h
+@@ -227,6 +227,9 @@ extern chunk_t *__malloc_bucket_list[NUM_BUCKET_POT];
+ 
+ bool __malloc_grow_chunk(chunk_t *c, size_t new_size);
+ 
++/* Add a free chunk to the free lists; the caller holds the malloc lock */
++void __malloc_insert_free(chunk_t *c);
++
+ /* Work around compiler optimizing away stores to 'size' field before
+  * call to free.
+  */
+diff --git a/libc/stdlib/malloc.c b/libc/stdlib/malloc.c
+index d155d10..b7eedb7 100644
+--- a/libc/stdlib/malloc.c
++++ b/libc/stdlib/malloc.c
+@@ -120,8 +120,16 @@ __malloc_grow_chunk(chunk_t *c, size_t new_size)
+     }
+ 
+     if (heap != (char *)-1) {
+-        /* sbrk returned unexpected memory, free it */
+-        make_free_chunk(blob_to_chunk(heap), add_size);
++        /*
++         * sbrk returned memory elsewhere; add it to the free lists
++         * directly, as the caller holds the malloc lock
++         */
++        chunk_t *n = blob_to_chunk(heap);
++
++        _set_size(n, add_size);
++        n->next = NULL;
++        _mark_free(n);
++        __malloc_insert_free(n);
+     }
+     return false;
+ }
+@@ -201,11 +209,16 @@ malloc(size_t s)
+                 }
+                 break;
+             }
+-            if (!c->next && __malloc_grow_chunk(c, alloc_size)) {
++            if (!c->next) {
+                 /* Grow the last chunk in memory to the requested size,
+-                 * just return it
++                 * just return it. Otherwise, any memory sbrk returned
++                 * elsewhere is now on the free list after this chunk;
++                 * stop here and ask for a whole new chunk below.
+                  */
+-                *p = c->next;
++                if (__malloc_grow_chunk(c, alloc_size))
++                    *p = c->next;
++                else
++                    c = NULL;
+                 break;
+             }
+         }

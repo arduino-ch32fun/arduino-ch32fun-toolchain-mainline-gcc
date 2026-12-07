@@ -14,16 +14,15 @@ def build_profiles(build, jobs, reuse=None):
 
     # Validate the installed base before writing a profile manifest or copying files.
     prefix = build / "install"
-
     compiler = prefix / "bin/riscv-none-elf-gcc"
 
+    # Accept the native Windows executable suffix when locating the installed compiler.
     if compiler.with_suffix(".exe").is_file():
         compiler = compiler.with_suffix(".exe")
 
+    # Read the base build identity and compare it with the current source and library policy.
     base_path = build / "manifest.json"
-
     base = json.loads(base_path.read_text())
-
     sources = builder.inputs(("binutils", "gcc", "picolibc"))
 
     if (
@@ -34,21 +33,19 @@ def build_profiles(build, jobs, reuse=None):
         or base["libc_options"] != builder.picolibc_options("single")
         or base["libstdcxx_options"] != builder.LIBSTDCXX_OPTIONS
     ):
-        raise RuntimeError(
-            "profiles requires a matching single-profile picolibc base build"
-        )
+        raise RuntimeError("profiles requires a matching single-profile picolibc base build")
 
+    # Require both the compiler and completed C++ runtime; a manifest alone does not mean the build finished.
     if (
         not compiler.is_file()
         or not (prefix / "riscv-none-elf/lib/libstdc++.a").is_file()
     ):
-        raise RuntimeError(
-            "Finish the single-profile picolibc build before adding profiles"
-        )
+        raise RuntimeError("Finish the single-profile picolibc build before adding profiles")
 
     # A matching manifest alone is insufficient if prepared sources were altered.
     for component in ("gcc", "picolibc"):
 
+        # Check the private patched source trees that will actually be used for the extra profile.
         prepared = build / "src" / component
 
         if (
@@ -60,10 +57,7 @@ def build_profiles(build, jobs, reuse=None):
         for patch in builder.patches(component):
             # Native Windows generators emit CRLF in patched generated files.
             # Accept whitespace differences while still checking patch content.
-            builder.run(
-                "git", "apply", "--reverse", "--check", "--ignore-space-change",
-                patch, cwd=prepared,
-            )
+            builder.run("git", "apply", "--reverse", "--check", "--ignore-space-change", patch, cwd=prepared)
 
     # Profile settings and script hashes participate in resume compatibility.
     manifest = {
@@ -78,31 +72,28 @@ def build_profiles(build, jobs, reuse=None):
         "cflags": builder.PICOLIBC_CFLAGS,
         "libstdcxx_options": builder.LIBSTDCXX_OPTIONS,
         "scripts": {
-            name: hashlib.sha256(
-                (builder.ROOT / "scripts" / name).read_bytes()
-            ).hexdigest()
+            name: hashlib.sha256((builder.ROOT / "scripts" / name).read_bytes()).hexdigest()
             for name in ("build.py", "build_profiles.py", "profile_driver.py")
         },
     }
 
     # Reuse is permitted only when the source build has matching target inputs.
     if reuse is not None:
+        # Load both manifests from the proposed donor build before accepting any of its files.
         reuse = reuse.resolve()
-
         previous_path = reuse / "profiles-manifest.json"
-
         previous = json.loads(previous_path.read_text())
-
         previous_base_path = reuse / "manifest.json"
-
         previous_base = json.loads(previous_base_path.read_text())
 
+        # Confirm the donor profile manifest still refers to its unchanged base build.
         if (
             previous["base_manifest_sha256"]
             != hashlib.sha256(previous_base_path.read_bytes()).hexdigest()
         ):
             raise RuntimeError("Reuse source base manifest changed")
 
+        # Compare target-affecting settings while allowing the donor host platform to differ.
         for key in (
             "sources",
             "multilib",
@@ -114,9 +105,11 @@ def build_profiles(build, jobs, reuse=None):
             if previous[key] != manifest[key]:
                 raise RuntimeError(f"Reuse source differs in {key}")
 
+        # Do not reuse target libraries from a different C-library implementation.
         if previous_base.get("libc") != "picolibc":
             raise RuntimeError("Reuse source is not picolibc")
 
+        # Record the donor path and hashes so the copied libraries remain traceable.
         manifest["reused_profiles"] = {
             "build_dir": str(reuse),
             "manifest_sha256": hashlib.sha256(previous_path.read_bytes()).hexdigest(),
@@ -127,10 +120,9 @@ def build_profiles(build, jobs, reuse=None):
     stamp = build / "profiles-manifest.json"
 
     if stamp.exists() and json.loads(stamp.read_text()) != manifest:
-        raise RuntimeError(
-            "Profile inputs changed; remove only the multi-profile objects/install and profile manifest before rebuilding"
-        )
+        raise RuntimeError("Profile inputs changed; remove only the multi-profile objects/install and profile manifest before rebuilding")
 
+    # Persist the accepted profile identity before either copying or compiling libraries.
     stamp.write_text(json.dumps(manifest, indent=2) + "\n")
 
     # Share host executables and libgcc with the base installation. Only the
@@ -138,38 +130,26 @@ def build_profiles(build, jobs, reuse=None):
     destination = prefix / "riscv-none-elf/picolibc/multi"
 
     env = os.environ.copy()
-
     env["PATH"] = str(prefix / "bin") + os.pathsep + env.get("PATH", "")
 
     if reuse is not None:
+        # Locate the donor profile and query the recipient compiler for its C++ header version.
         origin = reuse / "install/riscv-none-elf/picolibc/multi"
-
         version = builder.output(compiler, "-dumpversion")
 
         # Check every required library and per-ABI C++ header before copying.
         for target in builder.profile_targets("multi"):
 
-            multilib = builder.output(
-                compiler,
-                f"-march={target['arch']}",
-                f"-mabi={target['abi']}",
-                "-print-multi-directory",
-            )
+            multilib = builder.output(compiler, f"-march={target['arch']}", f"-mabi={target['abi']}", "-print-multi-directory")
 
             for name in ("libc.a", "libm.a", "libstdc++.a", "libsupc++.a", "crt0.o"):
                 if not (origin / "lib" / multilib / name).is_file():
                     raise RuntimeError(f"Missing reused library: {multilib}/{name}")
 
-            if not (
-                origin
-                / "include/c++"
-                / version
-                / "riscv-none-elf"
-                / multilib
-                / "bits/c++config.h"
-            ).is_file():
+            if not (origin / "include/c++" / version / "riscv-none-elf" / multilib / "bits/c++config.h").is_file():
                 raise RuntimeError(f"Missing reused C++ headers: {multilib}")
 
+        # Merge the validated donor profile while preserving its library and header symlinks.
         shutil.copytree(origin, destination, symlinks=True, dirs_exist_ok=True)
 
         # Record a content inventory so reuse is reviewable and verifiable.
@@ -177,8 +157,10 @@ def build_profiles(build, jobs, reuse=None):
 
         for path in sorted(destination.rglob("*")):
 
+            # Use relative inventory names so the record remains useful after relocation.
             name = str(path.relative_to(destination))
 
+            # Record link targets separately; a symlink identity is not the same as its target's bytes.
             if path.is_symlink():
                 inventory[name] = {"symlink": os.readlink(path)}
             elif path.is_file():
@@ -186,23 +168,19 @@ def build_profiles(build, jobs, reuse=None):
                     "sha256": hashlib.sha256(path.read_bytes()).hexdigest()
                 }
 
-        (build / "reused-profile-files.json").write_text(
-            json.dumps(inventory, indent=2) + "\n"
-        )
+        (build / "reused-profile-files.json").write_text(json.dumps(inventory, indent=2) + "\n")
+        
     else:
         # Build libc first: each C++ variant must compile against its multi headers.
         builder.build_picolibc(build, jobs, env, "multi", destination)
-
         version = builder.output(compiler, "-dumpversion")
 
         for target in builder.profile_targets("multi"):
 
+            # Ask GCC where this architecture/ABI belongs and give that variant a separate object tree.
             arch, abi = target["arch"], target["abi"]
-
             flags = [f"-march={arch}", f"-mabi={abi}"]
-
             multilib = builder.output(compiler, *flags, "-print-multi-directory")
-
             obj = build / "obj/libstdc++-multi" / multilib
 
             obj.mkdir(parents=True, exist_ok=True)
@@ -217,11 +195,11 @@ def build_profiles(build, jobs, reuse=None):
                 str(destination / "include"),
             ]
 
+            # Bind both language drivers to the selected ABI and multi-profile headers and libraries.
             for variable, tool in (("CC", "gcc"), ("CXX", "g++")):
-                target_env[variable] = shlex.join(
-                    [str(prefix / ("bin/riscv-none-elf-" + tool)), *common]
-                )
+                target_env[variable] = shlex.join([str(prefix / ("bin/riscv-none-elf-" + tool)), *common])
 
+            # Use the same installed RISC-V tools for archive creation and symbol inspection.
             for variable, tool in (
                 ("AR", "ar"),
                 ("RANLIB", "ranlib"),
@@ -230,75 +208,42 @@ def build_profiles(build, jobs, reuse=None):
             ):
                 target_env[variable] = str(prefix / ("bin/riscv-none-elf-" + tool))
 
+            # Apply the shared small-library optimization policy to both C and C++ sources.
             target_env["CFLAGS"] = " ".join(builder.PICOLIBC_CFLAGS)
             target_env["CXXFLAGS"] = " ".join(builder.PICOLIBC_CFLAGS)
 
             # Configure one ABI at a time. The outer loop selects multilibs, so
             # libstdc++ must not recursively generate a second multilib matrix.
             if not (obj / "Makefile").exists():
-                builder.run(
-                    os.path.relpath(build / "src/gcc/libstdc++-v3/configure", obj),
-                    "--host=riscv-none-elf",
-                    "--target=riscv-none-elf",
-                    f"--prefix={destination}",
-                    f"--libdir={destination / 'lib'}",
-                    f"--with-gxx-include-dir={destination / 'include/c++' / version}",
-                    "--disable-multilib",
-                    "--with-target-subdir=riscv-none-elf",
-                    "--with-newlib",
-                    "--with-picolibc",
-                    "--disable-shared",
-                    "--disable-threads",
-                    "--disable-nls",
-                    "--disable-libstdcxx-pch",
-                    "--disable-libstdcxx-verbose",
-                    cwd=obj,
-                    env=target_env,
-                )
+                builder.run(os.path.relpath(build / "src/gcc/libstdc++-v3/configure", obj), "--host=riscv-none-elf", "--target=riscv-none-elf", f"--prefix={destination}", f"--libdir={destination / 'lib'}", f"--with-gxx-include-dir={destination / 'include/c++' / version}", "--disable-multilib", "--with-target-subdir=riscv-none-elf", "--with-newlib", "--with-picolibc", "--disable-shared", "--disable-threads", "--disable-nls", "--disable-libstdcxx-pch", "--disable-libstdcxx-verbose", cwd=obj, env=target_env)
 
+            # Compile this variant and install its runtime archives before installing its header sets.
             builder.run("make", f"-j{jobs}", cwd=obj, env=target_env)
-
             builder.run("make", f"-j{jobs}", "install-exec", cwd=obj, env=target_env)
 
             # libstdc++ clears MAKEOVERRIDES in recursive makes. Install headers
             # directly so each target's configuration keeps its multilib directory.
-            builder.run(
-                "make",
-                f"-j{jobs}",
-                "install-headers",
-                f"MULTISUBDIR={'' if multilib == '.' else '/' + multilib}",
-                cwd=obj / "include",
-                env=target_env,
-            )
+            builder.run("make", f"-j{jobs}", "install-headers", f"MULTISUBDIR={'' if multilib == '.' else '/' + multilib}", cwd=obj / "include", env=target_env)
 
             # Core C++ headers (compare, new, exception, and others) are installed
             # separately by libsupc++; install-exec above only installs libraries.
-            builder.run(
-                "make",
-                f"-j{jobs}",
-                "install-data",
-                f"MULTISUBDIR={'' if multilib == '.' else '/' + multilib}",
-                cwd=obj / "libsupc++",
-                env=target_env,
-            )
+            builder.run("make", f"-j{jobs}", "install-data", f"MULTISUBDIR={'' if multilib == '.' else '/' + multilib}", cwd=obj / "libsupc++", env=target_env)
 
     # Standalone releases use direct caller flags and must not require Python.
     if not (base.get("static_host") or base.get("standalone_host")):
+        # Development installs get convenience launchers; standalone packages use direct compiler flags.
         driver = prefix / "bin/picolibc-profile-driver.py"
 
         shutil.copy2(builder.ROOT / "scripts/profile_driver.py", driver)
-
         driver.chmod(0o755)
 
         for tool in ("gcc", "g++"):
 
+            # Give each language its own launcher name so the shared script can choose gcc or g++.
             alias = prefix / ("bin/riscv-none-elf-" + tool + "-multi")
 
             alias.unlink(missing_ok=True)
-
             alias.symlink_to(driver.name)
 
-    print(
-        "Single and multi profiles installed with one shared compiler/binutils set.",
-        flush=True,
-    )
+    # Report completion only after every requested profile and optional launcher is installed.
+    print("Single and multi profiles installed with one shared compiler/binutils set.", flush=True)

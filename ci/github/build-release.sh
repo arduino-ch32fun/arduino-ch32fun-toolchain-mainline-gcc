@@ -2,6 +2,14 @@
 set -euo pipefail
 system=${1:?PlatformIO system required}
 version=${2:-16.2.0}
+jobs=()
+if [[ -n ${CH32_BUILD_JOBS:-} ]]; then
+  if [[ ! $CH32_BUILD_JOBS =~ ^[1-9][0-9]*$ ]]; then
+    echo 'CH32_BUILD_JOBS must be a positive integer' >&2
+    exit 1
+  fi
+  jobs=(-j "$CH32_BUILD_JOBS")
+fi
 # Host debug symbols are stripped from releases; avoid their build-time disk cost.
 # GMP configure probes predate GCC 15's default GNU C23 dialect.
 export CFLAGS="-O2 -g0 -std=gnu17" CXXFLAGS="-O2 -g0"
@@ -28,8 +36,8 @@ if [[ "$system" != "$native_system" ]]; then
   exit 1
 fi
 build_dir="$PWD/build/ci-$system"
-python3 scripts/build.py build --standalone-host --download-prerequisites --build-dir "$build_dir"
-python3 scripts/build.py profiles --build-dir "$build_dir"
+python3 scripts/build.py build --standalone-host --download-prerequisites --build-dir "$build_dir" "${jobs[@]}"
+python3 scripts/build.py profiles --build-dir "$build_dir" "${jobs[@]}"
 python3 tests/verify_binutils.py --objdir "$build_dir/obj/binutils" --srcdir "$build_dir/src/binutils"
 python3 tests/verify_gcc.py --prefix "$build_dir/install"
 python3 tests/verify_picolibc.py --prefix "$build_dir/install" --profile single

@@ -1,0 +1,39 @@
+From d4f4dfaa44eb1f3e1859a934d796b5fa5dd65e35 Mon Sep 17 00:00:00 2001
+From: Keith Packard <keithp@keithp.com>
+Date: Sat, 21 Nov 2026 05:15:01 +0000
+Subject: [PATCH] stdio: Skip locks in vdprintf call
+
+Use the optional locking mechanism in bufio to avoid allocating a lock
+for this temporary file.
+
+Signed-off-by: Keith Packard <keithp@keithp.com>
+---
+ libc/stdio/vdprintf.c | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/libc/stdio/vdprintf.c b/libc/stdio/vdprintf.c
+index 3aa5238..9feaee8 100644
+--- a/libc/stdio/vdprintf.c
++++ b/libc/stdio/vdprintf.c
+@@ -44,8 +44,19 @@ vdprintf(int fd, const char *fmt, va_list ap)
+     struct __file_bufio bf
+         = FDEV_SETUP_BUFIO(fd, buf, sizeof(buf), NULL, write, NULL, NULL, __SWR, 0);
+ 
+-    int printf_ret = vfprintf(&bf.xfile.cfile.file, fmt, ap);
+-    int flush_ret = __bufio_flush(&bf.xfile.cfile.file);
++    FILE *f = &bf.xfile.cfile.file;
++
++    /* No other thread can see this FILE, so it needs neither lock */
++#ifdef __STDIO_LOCKING
++    f->lock = __STDIO_LOCK_NONE;
++#endif
++#ifdef __STDIO_BUFIO_LOCKING
++    bf.lock = __STDIO_LOCK_NONE;
++#endif
++
++    int printf_ret = vfprintf(f, fmt, ap);
++    int flush_ret = __bufio_flush(f);
++
+     if (flush_ret != 0)
+         return flush_ret;
+     return printf_ret;

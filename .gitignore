@@ -1,6 +1,4 @@
 /build/
 __pycache__/
 *.pyc
-Maintenance.md
 /.ruff_cache
-/scripts/sync-github.sh
