@@ -6,7 +6,7 @@ name: Toolchain release
   push:
     tags:
 
-    - v*
+    - '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
   workflow_dispatch: null
 
 permissions:
@@ -140,7 +140,7 @@ jobs:
         PACKAGE_SYSTEM: ${{ matrix.system }}
       run: |-
         version=16.2.0
-        if [[ "$CI_REF_TYPE" == tag ]]; then version="${CI_REF_NAME#v}"; fi
+        # Date tags name releases; packages retain the compiler version.
         python3 ci/cross-release.py --system "$PACKAGE_SYSTEM" --version "$version"
       shell: bash
 
@@ -285,4 +285,4 @@ jobs:
         RELEASE_REPOSITORY: ${{ github.repository }}
         RELEASE_TAG: ${{ github.ref_name }}
       run: python3 ci/publish-release.py --provider github --server "$RELEASE_SERVER" --repository "$RELEASE_REPOSITORY"
-        --tag "$RELEASE_TAG" --systems linux_x86_64 windows_amd64 windows_x86 windows_arm64 linux_aarch64 darwin_x86_64 darwin_arm64
+        --tag "$RELEASE_TAG" --package-version 16.2.0 --systems linux_x86_64 windows_amd64 windows_x86 windows_arm64 linux_aarch64 darwin_x86_64 darwin_arm64

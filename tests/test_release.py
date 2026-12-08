@@ -305,6 +305,22 @@ class ReleaseNotesTests(unittest.TestCase):
 class DateReleaseTests(unittest.TestCase):
     """Exercise tag allocation against simulated Gitea API responses."""
 
+    def test_existing_github_date_tag_is_not_a_prerelease(self):
+        # Existing GitHub date tags must publish normally despite containing hyphens.
+        for tag, expected in (("2026-12-07", False), ("2026-12-07-1", False), ("v16.2.0-rc1", True)):
+
+            responses = [publish_release.urllib.error.HTTPError('https://example.test', 404, '', {}, None), io.BytesIO(b'{"id": 7}'), io.BytesIO(b'{}')]
+
+            # Simulate release creation without contacting GitHub or creating a tag.
+            with patch.dict(publish_release.os.environ, {"RELEASE_TOKEN": "test"}), patch.object(publish_release.urllib.request, "urlopen", side_effect=responses) as api:
+                publish_release.publish("github", "https://example.test", "owner/repo", tag, [])
+
+            # Check the actual draft request rather than just the tag classification.
+            draft = next(json.loads(call.args[0].data) for call in api.call_args_list if call.args[0].method == "POST")
+
+            self.assertEqual(draft["tag_name"], tag)
+            self.assertEqual(draft["prerelease"], expected)
+
     def test_date_tag_and_collisions(self):
         # Cover a free date tag and a date already occupied by another release or tag.
         for occupied in (False, True):

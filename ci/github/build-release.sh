@@ -13,7 +13,8 @@ fi
 # Host debug symbols are stripped from releases; avoid their build-time disk cost.
 # GMP configure probes predate GCC 15's default GNU C23 dialect.
 export CFLAGS="-O2 -g0 -std=gnu17" CXXFLAGS="-O2 -g0"
-if [[ "${CI_REF_TYPE:-}" == tag ]]; then version="${CI_REF_NAME#v}"; fi
+# Date tags name releases; packages retain the compiler version.
+if [[ "${CI_REF_TYPE:-}" == tag && "${CI_REF_NAME:-}" == v* ]]; then version="${CI_REF_NAME#v}"; fi
 python3 -c 'import re,sys; assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?",sys.argv[1]), "Invalid release version"' "$version"
 # Only the Linux producer builds target libraries; other hosts use cross-release.py.
 if [[ "$system" != linux_x86_64 || "$(uname -s)" != Linux ]]; then

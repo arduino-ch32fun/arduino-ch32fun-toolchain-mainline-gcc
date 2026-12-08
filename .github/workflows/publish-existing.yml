@@ -1,0 +1,67 @@
+name: Publish tested artifacts
+
+'on':
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful Toolchain release run ID (from its URL)
+        required: true
+        type: string
+      tag:
+        description: Release date tag (YYYY-MM-DD or YYYY-MM-DD-N)
+        required: true
+        type: string
+      package_version:
+        description: Version embedded in the tested packages
+        required: true
+        default: '16.2.0'
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+# Serialize publication so two requests cannot compete for the same date tag.
+concurrency:
+  group: publish-toolchain-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+
+    - uses: actions/checkout@v6
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+
+    - name: Verify previous build and native tests
+      id: source
+      env:
+        GH_TOKEN: ${{ github.token }}
+        SOURCE_RUN_ID: ${{ inputs.run_id }}
+        RELEASE_TAG: ${{ inputs.tag }}
+      run: python3 ci/github/verify-release-run.py
+
+    - uses: actions/download-artifact@v7
+      with:
+        github-token: ${{ github.token }}
+        run-id: ${{ inputs.run_id }}
+        artifact-ids: ${{ steps.source.outputs.artifact_ids }}
+        path: build/releases
+
+    - name: Publish tested packages at the built commit
+      env:
+        RELEASE_TOKEN: ${{ github.token }}
+        RELEASE_SERVER: ${{ github.api_url }}
+        RELEASE_REPOSITORY: ${{ github.repository }}
+        RELEASE_TAG: ${{ inputs.tag }}
+        BUILT_COMMIT: ${{ steps.source.outputs.commit }}
+        PACKAGE_VERSION: ${{ inputs.package_version }}
+      run: >-
+        python3 ci/publish-release.py --provider github
+        --server "$RELEASE_SERVER" --repository "$RELEASE_REPOSITORY"
+        --tag "$RELEASE_TAG" --target "$BUILT_COMMIT" --package-version "$PACKAGE_VERSION"

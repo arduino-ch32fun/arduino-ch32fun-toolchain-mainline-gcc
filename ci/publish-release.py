@@ -198,6 +198,24 @@ def publish(provider, server, repository, tag, files, *, date_tag=False, target=
     else:
         raise RuntimeError("Release already exists; remove the failed draft or use a new tag")
 
+    if provider == "github" and target:
+        # Explicitly reserve the tag at the tested commit. GitHub otherwise uses
+        # the default branch when creating a release whose tag does not exist.
+        if not re.fullmatch(r"[0-9a-f]{40}", target):
+            raise ValueError("GitHub release target must be an exact SHA-1 commit")
+
+        try:
+            existing = request("GET", api + repo + "/commits/" + urllib.parse.quote("refs/tags/" + tag, safe=""))
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
+
+            request("POST", api + repo + "/git/refs", {"ref": "refs/tags/" + tag, "sha": target})
+        else:
+            # An existing tag must resolve to the same commit, including annotated tags.
+            if existing["sha"] != target:
+                raise RuntimeError("Release tag points to a different commit than the tested build")
+
     # Include the changes in the draft from the start, so failed uploads retain their release notes.
     body = "Standalone CH32 GCC toolchains for the platforms attached to this release. Includes picolibc single/multi libraries from compiler_matrix.json and SHA-256 checksums."
 
@@ -205,7 +223,7 @@ def publish(provider, server, repository, tag, files, *, date_tag=False, target=
         body += "\n\n" + notes
 
     # Leave failed uploads as a draft so a partial release is never published.
-    release = request("POST", api + repo + "/releases", {"tag_name": tag, "name": tag, "draft": True, "prerelease": False if date_tag else "-" in tag, "body": body})
+    release = request("POST", api + repo + "/releases", {"tag_name": tag, "name": tag, "draft": True, "prerelease": False if date_tag or re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[0-9]+)?", tag) else "-" in tag, "body": body})
 
     for path in files:
         # URL-encode the asset filename independently from its upload body.
@@ -273,10 +291,10 @@ if __name__ == "__main__":
 
     # Date tags identify the release; PlatformIO packages retain their compiler
     # version and the checksums of the exact archives that passed native testing.
-    files = release_files(args.directory, args.package_version if args.date_tag else args.tag, args.systems)
+    files = release_files(args.directory, args.package_version or args.tag, args.systems)
 
     # Generate notes before reserving a date tag or creating any remote release objects.
-    notes = release_notes(Path(__file__).resolve().parents[1], args.target if args.date_tag else args.tag, None if args.date_tag else args.tag)
+    notes = release_notes(Path(__file__).resolve().parents[1], args.target or args.tag, None if args.date_tag else args.tag)
 
     # Publish only after local validation has accepted every required archive and checksum.
     publish(args.provider, args.server, args.repository, args.tag, files, date_tag=args.date_tag, target=args.target, notes=notes)
