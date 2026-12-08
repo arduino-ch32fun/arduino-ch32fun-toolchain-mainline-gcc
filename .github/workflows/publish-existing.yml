@@ -55,7 +55,9 @@ jobs:
 
     - name: Publish tested packages at the built commit
       env:
-        RELEASE_TOKEN: ${{ github.token }}
+        # Tagging an older commit with different workflows can require Workflows: write,
+        # which the built-in token cannot request. Limit this PAT to this repository.
+        RELEASE_TOKEN: ${{ secrets.RELEASE_PAT || github.token }}
         RELEASE_SERVER: ${{ github.api_url }}
         RELEASE_REPOSITORY: ${{ github.repository }}
         RELEASE_TAG: ${{ inputs.tag }}

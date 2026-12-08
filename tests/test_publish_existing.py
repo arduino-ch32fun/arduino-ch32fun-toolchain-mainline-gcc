@@ -102,3 +102,16 @@ class PublishExistingTests(unittest.TestCase):
                 self.assertEqual(writes, [])
             elif existing is None:
                 self.assertEqual(json.loads(writes[0].data), {"ref": "refs/tags/2026-12-07", "sha": commit})
+
+    def test_tag_creation_permission_error_explains_required_token(self):
+        # Model the exact failure: missing tag, followed by forbidden creation.
+        missing = lambda: publisher.urllib.error.HTTPError("https://example.test", 404, "", {}, None)
+        forbidden = publisher.urllib.error.HTTPError("https://example.test", 403, "Forbidden", {}, io.BytesIO(b'{"message":"Resource not accessible by integration"}'))
+        responses = [missing(), missing(), forbidden]
+
+        with patch.dict(publisher.os.environ, {"RELEASE_TOKEN": "test-token"}), patch.object(publisher.urllib.request, "urlopen", side_effect=responses) as api:
+            with self.assertRaisesRegex(RuntimeError, "Resource not accessible by integration.*RELEASE_PAT.*Workflows: write"):
+                publisher.publish("github", "https://example.test", "owner/repo", "2026-12-07", [], target="a" * 40)
+
+        # A denied tag must stop publication before any draft release is created.
+        self.assertEqual(len(api.call_args_list), 3)

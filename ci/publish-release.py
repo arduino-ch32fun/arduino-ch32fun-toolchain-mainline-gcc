@@ -213,7 +213,26 @@ def publish(provider, server, repository, tag, files, *, date_tag=False, target=
             if error.code != 404:
                 raise
 
-            request("POST", api + repo + "/git/refs", {"ref": "refs/tags/" + tag, "sha": target})
+            try:
+                request("POST", api + repo + "/git/refs", {"ref": "refs/tags/" + tag, "sha": target})
+            except urllib.error.HTTPError as creation_error:
+                # Include GitHub's explanation: HTTP status alone hides token
+                # permission failures, protected-tag rules, and validation errors.
+                response_body = creation_error.read().decode(errors="replace")
+
+                try:
+                    detail = json.loads(response_body).get("message", response_body)
+                except json.JSONDecodeError:
+                    detail = response_body
+
+                # Never echo credentials even if an upstream error contains them.
+                detail = str(detail).replace(token, "[redacted]")
+                guidance = ""
+
+                if creation_error.code == 403:
+                    guidance = " For an older commit with different workflow files, configure the RELEASE_PAT Actions secret with repository Contents: write and Workflows: write. If that token is already configured, check repository tag rules and organization token policies."
+
+                raise RuntimeError(f"GitHub refused to create tag {tag} at {target}: HTTP {creation_error.code}: {detail}.{guidance}") from None
             
         else:
             # Lightweight tags point directly to a commit. Annotated tags point
