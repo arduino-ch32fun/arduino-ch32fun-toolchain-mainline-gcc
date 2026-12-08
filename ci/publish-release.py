@@ -205,15 +205,27 @@ def publish(provider, server, repository, tag, files, *, date_tag=False, target=
             raise ValueError("GitHub release target must be an exact SHA-1 commit")
 
         try:
-            existing = request("GET", api + repo + "/commits/" + urllib.parse.quote("refs/tags/" + tag, safe=""))
+            # The refs endpoint returns 404 for a missing tag. The commits
+            # endpoint can return 422 for an unresolved name instead.
+            existing = request("GET", api + repo + "/git/ref/tags/" + urllib.parse.quote(tag, safe=""))
+
         except urllib.error.HTTPError as error:
             if error.code != 404:
                 raise
 
             request("POST", api + repo + "/git/refs", {"ref": "refs/tags/" + tag, "sha": target})
+            
         else:
-            # An existing tag must resolve to the same commit, including annotated tags.
-            if existing["sha"] != target:
+            # Lightweight tags point directly to a commit. Annotated tags point
+            # to tag objects, which must be followed to their final commit.
+            referenced = existing["object"]
+
+            while referenced["type"] == "tag":
+                annotation = request("GET", api + repo + "/git/tags/" + referenced["sha"])
+                referenced = annotation["object"]
+
+            # Never reuse a tag that identifies other source code or a non-commit object.
+            if referenced["type"] != "commit" or referenced["sha"] != target:
                 raise RuntimeError("Release tag points to a different commit than the tested build")
 
     # Include the changes in the draft from the start, so failed uploads retain their release notes.

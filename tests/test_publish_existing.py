@@ -67,13 +67,17 @@ class PublishExistingTests(unittest.TestCase):
         # Exercise both new tags and preexisting tags, with no actual API mutations.
         commit = "a" * 40
 
-        for existing in (None, commit, "b" * 40):
+        for existing in (None, commit, "b" * 40, "annotated"):
 
             missing = lambda: publisher.urllib.error.HTTPError("https://example.test", 404, "", {}, None)
-            responses = [missing(), missing() if existing is None else io.BytesIO(json.dumps({"sha": existing}).encode())]
+            responses = [missing(), missing() if existing is None else io.BytesIO(json.dumps({"object": {"type": "tag" if existing == "annotated" else "commit", "sha": "c" * 40 if existing == "annotated" else existing}}).encode())]
 
             if existing is None:
                 responses.append(io.BytesIO(b'{}'))
+
+            # An annotated tag requires another API read before its commit is known.
+            if existing == "annotated":
+                responses.append(io.BytesIO(json.dumps({"object": {"type": "commit", "sha": commit}}).encode()))
 
             responses.extend((io.BytesIO(b'{"id": 7}'), io.BytesIO(b'{}')))
 
@@ -83,6 +87,13 @@ class PublishExistingTests(unittest.TestCase):
                         publisher.publish("github", "https://example.test", "owner/repo", "2026-12-07", [], target=commit)
                 else:
                     publisher.publish("github", "https://example.test", "owner/repo", "2026-12-07", [], target=commit)
+
+            # Check the exact endpoint so a nonexistent tag is queried as a ref,
+            # not sent to the commits endpoint that caused the real 422 failure.
+            self.assertEqual(api.call_args_list[1].args[0].full_url, "https://example.test/repos/owner/repo/git/ref/tags/2026-12-07")
+
+            if existing == "annotated":
+                self.assertEqual(api.call_args_list[2].args[0].full_url, "https://example.test/repos/owner/repo/git/tags/" + "c" * 40)
 
             # A conflicting existing tag must not cause any write request.
             writes = [call.args[0] for call in api.call_args_list if call.args[0].method == "POST"]
